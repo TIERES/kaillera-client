@@ -35,7 +35,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.11.22'
+$AgentVersion = 'agent-2026.11.28'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -691,9 +691,69 @@ function Get-Reports {
     return , $list
 }
 
+# GetSystemTimes reports cumulative idle, kernel and user times in 100 ns units.
+# Kernel time includes idle time, so CPU usage is 1 - (idle delta / total delta).
+if (-not ('WECampSystemCpuTimes' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class WECampSystemCpuTimes
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME
+    {
+        public uint Low;
+        public uint High;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetSystemTimes(out FILETIME idle, out FILETIME kernel, out FILETIME user);
+
+    private static ulong ToUInt64(FILETIME value)
+    {
+        return ((ulong)value.High << 32) | value.Low;
+    }
+
+    public static ulong[] Read()
+    {
+        FILETIME idle, kernel, user;
+        if (!GetSystemTimes(out idle, out kernel, out user))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        return new ulong[] { ToUInt64(idle), ToUInt64(kernel), ToUInt64(user) };
+    }
+}
+'@
+}
+
+$script:PreviousCpuTimes = $null
+
+function Get-CpuPercent {
+    try {
+        $times = [WECampSystemCpuTimes]::Read()
+        $current = @([ulong]$times[0], [ulong]$times[1], [ulong]$times[2])
+        $previous = $script:PreviousCpuTimes
+        $script:PreviousCpuTimes = $current
+
+        # First sample (or a counter reset) establishes a baseline only.
+        if ($null -eq $previous) { return $null }
+        if ($current[0] -lt $previous[0] -or $current[1] -lt $previous[1] -or $current[2] -lt $previous[2]) { return $null }
+
+        $idleDelta = $current[0] - $previous[0]
+        $totalDelta = ($current[1] - $previous[1]) + ($current[2] - $previous[2])
+        if ($totalDelta -eq 0 -or $idleDelta -gt $totalDelta) { return $null }
+
+        $busyDelta = $totalDelta - $idleDelta
+        return [int][Math]::Round(100.0 * [double]$busyDelta / [double]$totalDelta)
+    } catch {
+        return $null
+    }
+}
+
 function Get-Status {
-    $cpu = $null
-    try { $cpu = [int](Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average } catch { }
+    $cpu = Get-CpuPercent
     $yt = if (Test-Path $TokenPath) { 'autorizado' } else { 'nao autorizado' }
     $dl = if ($script:Download) { $script:Download.file } else { '' }
     return @{ cpu = $cpu; youtube = $yt; isos = $script:Index.Count; downloading = $dl; disk_free_gb = (Get-FreeGB);

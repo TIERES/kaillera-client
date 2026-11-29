@@ -1,9 +1,10 @@
-{
+﻿{
   "server": "https://we2002.wgs.dev.br",
-  "name": "notebook",
-  "token": "COLE AQUI O TOKEN GERADO EM /admin/transmissoes",
-  "slots": 2,
+  "name": "PREENCHER_NOME_DO_BROADCASTER",
+  "token": "PREENCHER_TOKEN_GERADO_NO_SITE",
+  "slots": 1,
   "games_dir": "C:\\broadcaster\\games",
+  "ffmpeg": "C:\\broadcaster\\ffmpeg\\ffmpeg.exe",
   "min_free_gb": 5,
   "sync_all": true,
   "max_job_hours": 3
