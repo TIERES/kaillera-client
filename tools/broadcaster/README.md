@@ -154,6 +154,32 @@ O ffmpeg é o do winget, instalado com `winget install --id Gyan.FFmpeg.Shared
 `--scope machine`, rode `icacls "<pasta do pacote>" /reset /T` como admin. Sem
 isso, só o usuário que instalou consegue executar o ffmpeg.
 
+## Pacote no archive.org (máquina nova)
+
+A pasta inteira, sem jogos nem segredos, fica no archive.org:
+
+- a última versão: `https://archive.org/download/one-two-iso/broadcaster/broadcaster.zip`;
+- uma cópia por versão: `broadcaster/WE-Camp-Broadcaster-<versão>.zip`.
+
+Instalar numa máquina nova: `INSTALAR.md` e `LEIA-ME-EXTRAS.md` dentro do zip.
+
+Para cada versão nova do broadcaster:
+
+1. Compile o `retroarch.exe` (`retroarch-k3`, branch `feature/wecamp-broadcaster`) e a
+   `kailleraclient.dll` (`build.bat` **neste** branch).
+2. Rode `tools\broadcaster\atualizar-pacote.ps1`. Ele baixa o `broadcaster.zip`, troca
+   `retroarch.exe`, `SDL2.dll` e `kailleraclient.dll` e cria
+   `dist\broadcaster\WE-Camp-Broadcaster-<versão>.zip`:
+   - a versão padrão é a data (`aaaa.MM.dd`, depois `-2`, `-3`...) ou `-Versao`;
+   - `-Core <dll>` troca o core;
+   - `-Agente` troca `agent\` pelos scripts deste branch (confira antes se não são mais velhos que os do zip);
+   - ele recusa um exe ou uma DLL que não sejam do build do broadcaster
+     (procura `WECAMP_STREAM_URL` no exe e `WECAMP_BROADCASTER` na DLL).
+3. Envie o zip em `/admin/transmissoes`, em **Pacote do broadcaster**.
+   - O wg-camp (`app/broadcaster_package.py`) manda o zip para o archive.org com o nome da
+     versão e também como `broadcaster.zip`.
+   - Depois de conferir o MD5 lá, ele mostra a versão em **Baixar a última versão**.
+
 ## Uso
 
 ```

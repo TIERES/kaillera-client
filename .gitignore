@@ -36,3 +36,6 @@ tools/krec_harness/*.json
 tools/wecamp_test/mc_region_real.inc
 tools/wecamp_test/*.exe
 tools/wecamp_test/n02.ini
+
+# Broadcaster packages (tools/broadcaster/atualizar-pacote.ps1)
+dist/
