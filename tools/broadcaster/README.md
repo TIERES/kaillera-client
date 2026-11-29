@@ -188,10 +188,13 @@ start-broadcast.cmd SESSAO "games\ARQUIVO DO JOGO" SAIDA [SALA]
 
 - `SAIDA`: `rtmp://a.rtmp.youtube.com/live2/<chave>`, ou um arquivo para teste
   (`C:\broadcaster\out\teste.flv`).
-- Opcionais, por variável de ambiente: `WECAMP_STREAM_SIZE` (640x480),
-  `WECAMP_STREAM_FPS` (30), `WECAMP_STREAM_VBITRATE` (1500k),
-  `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_STREAM_PRESET` (veryfast),
-  `WECAMP_FFMPEG`.
+- Opcionais, por variável de ambiente (padrões do `start-broadcast.cmd` desde
+  2026-11-29): `WECAMP_STREAM_SIZE` (960x720), `WECAMP_STREAM_VBITRATE` (4000k),
+  `WECAMP_STREAM_PRESET` (ultrafast), `WECAMP_STREAM_FPS` (30),
+  `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_FFMPEG`.
+- O agente passa `WECAMP_STREAM_SIZE` = o seu `stream_size` (`config.json`,
+  padrão 960x720), o mesmo tamanho em que ele prepara os vídeos de espera e de
+  encerramento: eles vão na mesma conexão do YouTube que o jogo.
 
 A chave do YouTube não aparece no log do RetroArch, porque o fork mostra só
 `rtmp://host/...`. Mas ela vai na linha de comando do ffmpeg.
@@ -237,6 +240,30 @@ Duas transmissões em 720p não cabem neste notebook: o RetroArch gasta ~15%
 por partida em 720p (a emulação, mais a ampliação para a tela de saída) e a
 conversão de cores do ffmpeg cresce com a saída. Uma só em 720p cabe. 960x720
 é o 720p certo: o PS1 é 4:3 (3× os 320x240 da partida); 1280x720 esticaria.
+
+**2026-11-29: o padrão passou a 960x720, 4000k, ultrafast.** Medido no mesmo
+notebook (já sem 18 serviços do Windows), duas partidas ao mesmo tempo com a
+bola rolando (`teste-preset.ps1 -From` avança até 1 min depois do apito),
+gravando em arquivo:
+
+| Saída | CPU da máquina | ffmpeg | Velocidade |
+|---|---|---|---|
+| 640x480, 4000k, veryfast | 76% (pico 84%) | 49% | 1,00x |
+| 640x480, 4000k, superfast | 50% (pico 54%) | 27% | 1,00x |
+| 960x720, 4000k, superfast | 90% (pico 99%) | 60% | 1,00x sem folga |
+| 960x720, 4000k, ultrafast | 60% (pico 61%) | 32% | 1,00x |
+
+Nos menus a CPU é bem menor (veryfast 46%): teste sempre com o jogo rolando.
+Em 720p, ultrafast e superfast ficam iguais a olho; num zoom 2x o ultrafast
+mostra degraus um pouco maiores no gramado, que a recompressão do YouTube
+suaviza. Subir a taxa não ajuda: o YouTube recomprime tudo (480p: ele
+recomenda até 2000k), e o que muda o que o espectador vê é a resolução (a live
+em 720p ganha a versão 720p do YouTube).
+
+`teste-youtube-720.ps1`: duas lives de verdade no YouTube (privadas), com o
+código do agente: aguarde, um trecho do jogo (`-Minutes`) e o vídeo de fim. Em
+2026-11-29: CPU média 64% com os dois jogos no ar, 0 quadros pulados, 0
+reinícios do ffmpeg, as duas lives encerradas sozinhas.
 
 **Limitação do Watch Live (não é do broadcaster).** Quando a partida tem um
 comando "carregar estado" sem um "salvar estado" antes, na mesma sessão, o

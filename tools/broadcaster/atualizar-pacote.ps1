@@ -13,7 +13,7 @@ Arquivos trocados (o resto do zip - agente, FFmpeg, videos, runtimes - fica como
   kailleraclient.dll  -KailleraDll (padrao: x64\Release\kailleraclient.dll deste repo, compilada com build.bat
                                     NESTE branch - so ela tem o modo headless WECAMP_BROADCASTER)
   cores\pcsx_rearmed_libretro.dll  so com -Core
-  agent\agent.ps1, agent\instalar-agente.ps1  so com -Agente (a pasta agent\ deste branch)
+  agent\agent.ps1, agent\instalar-agente.ps1, start-broadcast.cmd  so com -Agente (os scripts deste branch)
   BUILD.txt           refeito: versao, data, commits e MD5 dos arquivos trocados
 
 Uso (PowerShell):
@@ -89,6 +89,8 @@ if ($Agente) {
     foreach ($name in @('agent.ps1', 'instalar-agente.ps1', 'autorizar-youtube.cmd')) {
         $replace["agent/$name"] = Assert-File (Join-Path $PSScriptRoot "agent\$name") "agent\$name"
     }
+    # O tamanho, a taxa e o preset da live (960x720, 4000k, ultrafast) ficam nele.
+    $replace['start-broadcast.cmd'] = Assert-File (Join-Path $PSScriptRoot 'start-broadcast.cmd') 'start-broadcast.cmd'
 }
 
 # --- Versao -------------------------------------------------------------------------

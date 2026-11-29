@@ -35,7 +35,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.11.29'
+$AgentVersion = 'agent-2026.11.29.2'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -68,6 +68,10 @@ $ClientSecretPath = [string](Get-Cfg 'client_secret' '')
 $MediaDir = [string](Get-Cfg 'media_dir' (Join-Path $Root 'midia'))
 $IntroMaxMinutes = [double](Get-Cfg 'intro_max_minutes' 30)   # an orphan "Aguarde" (agent killed) stops by itself
 $EndDelaySeconds = [int](Get-Cfg 'end_delay_seconds' 15)      # after the end video, before ending the live
+# The live's picture size, for the game (start-broadcast.cmd gets it as WECAMP_STREAM_SIZE) and for
+# the 'aguarde'/'fim' videos, which go out on the same YouTube stream: one size for all. 960x720 =
+# 3x the 320x240 game, the 4:3 720p (YouTube then offers 720p); '640x480' for the old 480p.
+$StreamSize = [string](Get-Cfg 'stream_size' '960x720')
 $FfmpegExe = [string](Get-Cfg 'ffmpeg' '')
 if (-not $FfmpegExe) {
     $found = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
@@ -285,10 +289,10 @@ function Complete-Broadcast([string]$id, [bool]$started) {
 
 # --- videos around the game: "aguarde" before it, "fim" / "interrompida" after it ---
 # midia\<name>.mp4 (any size/format) is re-encoded once into midia\cache\<name>.flv the
-# way record_wecamp sends the game (640x480, 30 fps, H.264 with a 2 s GOP, AAC 44.1 kHz
+# way record_wecamp sends the game ($StreamSize, 30 fps, H.264 with a 2 s GOP, AAC 44.1 kHz
 # stereo), so it goes out with -c copy and YouTube sees one consistent stream. The end
 # videos get $ClipHold s of their last frame, so ending the live doesn't cut them.
-$ClipSize = '640x480'; $ClipFps = 30; $ClipVBitrate = '1500k'; $ClipBufsize = '3000k'; $ClipABitrate = '128k'
+$ClipSize = $StreamSize; $ClipFps = 30; $ClipVBitrate = '2500k'; $ClipBufsize = '5000k'; $ClipABitrate = '128k'
 $ClipRate = 44100; $ClipHold = 5
 
 function Get-Clip([string]$name) {
@@ -299,7 +303,8 @@ function Get-Clip([string]$name) {
     $out = Join-Path $cacheDir "$name.flv"
     $stampPath = Join-Path $cacheDir "$name.src"
     $f = Get-Item -LiteralPath $src
-    $stamp = '{0}|{1}' -f $f.Length, $f.LastWriteTimeUtc.Ticks   # a replaced video (even with an older date) is redone
+    # A replaced video (even with an older date) or another live size/bitrate is redone.
+    $stamp = '{0}|{1}|{2}|{3}' -f $f.Length, $f.LastWriteTimeUtc.Ticks, $ClipSize, $ClipVBitrate
     if ((Test-Path -LiteralPath $out) -and (Test-Path -LiteralPath $stampPath) -and
             ((Get-Content -LiteralPath $stampPath -Raw).Trim() -eq $stamp)) { return $out }
     $w, $h = $ClipSize -split 'x'
@@ -573,6 +578,7 @@ function Step-Job($job) {
             $env:WECAMP_BROADCAST_CHECKPOINT = [string]$checkpoint
             $env:WECAMP_CONTROL_FILE = $job.control
             $env:WECAMP_LOG_NAME = "job-$($job.id)"
+            $env:WECAMP_STREAM_SIZE = $StreamSize   # the same size as the videos around the game
             if ($useWrapper) {
                 $env:WECAMP_FFMPEG = $GameFfmpeg
                 $env:WECAMP_FFMPEG_REAL = $FfmpegExe
@@ -583,7 +589,7 @@ function Step-Job($job) {
                 $job.proc = Start-Process -FilePath 'cmd.exe' -WorkingDirectory $Root -WindowStyle Hidden -PassThru `
                     -ArgumentList '/c', 'start-broadcast.cmd', $job.info.session_id, "`"$rel`"", $job.rtmp
             } finally {
-                Remove-Item Env:WECAMP_BROADCAST_FROM_FRAME, Env:WECAMP_BROADCAST_CHECKPOINT, Env:WECAMP_CONTROL_FILE, Env:WECAMP_LOG_NAME, Env:WECAMP_FFMPEG,
+                Remove-Item Env:WECAMP_BROADCAST_FROM_FRAME, Env:WECAMP_BROADCAST_CHECKPOINT, Env:WECAMP_CONTROL_FILE, Env:WECAMP_LOG_NAME, Env:WECAMP_STREAM_SIZE, Env:WECAMP_FFMPEG,
                     Env:WECAMP_FFMPEG_REAL, Env:WECAMP_INTRO_PIDFILE -ErrorAction SilentlyContinue
             }
             $job.state = 'running'; $job.started = Get-Date
