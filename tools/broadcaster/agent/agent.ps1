@@ -35,7 +35,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.11.28'
+$AgentVersion = 'agent-2026.11.29'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -733,7 +733,9 @@ $script:PreviousCpuTimes = $null
 function Get-CpuPercent {
     try {
         $times = [WECampSystemCpuTimes]::Read()
-        $current = @([ulong]$times[0], [ulong]$times[1], [ulong]$times[2])
+        # [uint64], not [ulong]: Windows PowerShell 5.1 (the scheduled task) has no [ulong] accelerator -
+        # it threw, the catch returned $null and the site always showed "CPU None%".
+        $current = @([uint64]$times[0], [uint64]$times[1], [uint64]$times[2])
         $previous = $script:PreviousCpuTimes
         $script:PreviousCpuTimes = $current
 
