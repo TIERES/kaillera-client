@@ -889,8 +889,8 @@ extern "C" {
 						infos_copy.chatReceivedCallback((char*)"WE Camp", (char*)N02_FINISH_NOTICE);
 				}
 			}
-			// The match's end left the knockout tie tied: what to do now, by the
-			// championship's rule (WE Camp's answer to the final - n02_live.h).
+			// WE Camp's notices (its answer to a state - n02_live.h): what the
+			// match counts for, and the end that left the tie tied (what to play now).
 			char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
 			int noticeLines = n02_live_take_notice(notice);
 			for (int i = 0; i < noticeLines && infos_copy.chatReceivedCallback; i++)

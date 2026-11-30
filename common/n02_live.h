@@ -30,13 +30,15 @@ void n02_live_submit(const char* stateJson, const char* players, const char* rep
 // loaded until it's sent (n02_thread.h), even if Kaillera is closing.
 void n02_live_left();
 
-// Desempate do mata-mata (2026-11-30): WE Camp answers a match's end that
-// leaves a knockout tie tied (the second leg tied on aggregate, the single
-// game or a decider tied) with what the players must do now by the
-// championship's rule - "go back to the menu and start a new match with
-// Prorrogacao OFF, Gol de ouro OFF, Penaltis ON". Called on the emulator's
-// thread: the lines waiting to be shown (copied to out, at most
-// N02_LIVE_NOTICE_LINES), each only once; 0 = none.
+// WE Camp's notices for the players' screen (2026-11-30), in its answer to a
+// state: once the match is linked to a championship game or a friendly
+// (from the match settings screen on), what it counts for - "Partida valida
+// pelo campeonato X - mata-mata, jogo de volta", "... amistoso cadastrado no
+// portal (jogo 2 de 3)"; and a match's end that leaves a knockout tie (or an
+// aggregate friendly) tied, what the players must do now by the rule - "go
+// back to the menu and start a new match with Prorrogacao ON, Gol de ouro
+// OFF, Penaltis ON". Called on the emulator's thread: the lines waiting to be
+// shown (copied to out, at most N02_LIVE_NOTICE_LINES), each only once; 0 = none.
 int n02_live_take_notice(char out[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN]);
 
 // A new game started: a notice of the previous one that never got shown is dropped.

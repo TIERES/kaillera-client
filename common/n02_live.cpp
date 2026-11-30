@@ -72,7 +72,7 @@ static DWORD WINAPI LiveThread(LPVOID) {
 			char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
 			int lines = 0;
 			int status = n02_wecamp_live_post(body, (int)strlen(body), notice, &lines);
-			if (status == 200 && final && lines > 0) {
+			if (status == 200 && lines > 0) {
 				EnterCriticalSection(&g_lock);
 				memcpy(g_notice, notice, sizeof(g_notice));
 				g_notice_lines = lines;
