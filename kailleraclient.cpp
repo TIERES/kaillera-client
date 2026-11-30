@@ -1639,9 +1639,15 @@ extern "C" {
 	   *outAction/*outFrameIndex exactly once per remote action received; 0
 	   when there's nothing new. */
 	int KAILLERA_DLLEXP kailleraRetryConnectPoll(int* outAction, int* outFrameIndex){
+		// Whether this game's end already got its RESUME (see below).
+		static bool end_resume_sent = false;
 		kaillera_retryconnect_pump();
 		if (kaillera_retryconnect_poll(outAction, outFrameIndex))
 			return 1;
+		if (KSSDFA.state == 2) {
+			end_resume_sent = false;
+			return 0;
+		}
 		// The game is over (Drop, Leave, the room closed): RetroArch only
 		// notices in its next kailleraModifyPlayValues(), which it doesn't
 		// call while paused - so a Reconectar player paused waiting for the
@@ -1649,12 +1655,15 @@ extern "C" {
 		// RESUME brings it back to a frame, whose kailleraModifyPlayValues()
 		// returns -1 and ends the game the usual way. RetroArch polls this
 		// during a game only; running, the RESUME changes nothing.
-		if (KSSDFA.state != 2) {
-			if (outAction) *outAction = RC_ACTION_RESUME;
-			if (outFrameIndex) *outFrameIndex = 0;
-			return 1;
-		}
-		return 0;
+		// ONCE per game: RetroArch drains this in a loop until it returns 0
+		// (while (poll) dispatch) - answering every call froze it on the
+		// spot, on both PCs (v3 test, 2026-11-30).
+		if (end_resume_sent)
+			return 0;
+		end_resume_sent = true;
+		if (outAction) *outAction = RC_ACTION_RESUME;
+		if (outFrameIndex) *outFrameIndex = 0;
+		return 1;
 	}
 
 	/* True for every client (host or peer) while a retry-connect session is
