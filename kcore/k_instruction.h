@@ -83,6 +83,10 @@ enum INSTRUCTION{
                                  // purely local - real-time frame arrival isn't guaranteed to match
                                  // across different machines/cores). Implies pause, same as
                                  // RC_ACTION_PAUSE.
+#define RC_ACTION_NEED_POINT 6  // host has no saved point for the chosen replay (see
+                                 // kaillera_retryconnect.cpp) - a player whose PC saved one
+                                 // uploads it and sends RC_ACTION_STATE_READY to everyone,
+                                 // the host included. Never reaches RetroArch.
 
 #pragma intrinsic(memcmp, memcpy, memset, strcat, strcmp, strcpy, strlen)
 

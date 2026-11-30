@@ -148,9 +148,12 @@ bool kaillera_retryconnect_mconline(char sha[2][65]);
 // kaillera_resume_track() with each kailleraModifyPlayValues() result (the
 // same bytes the Stream ao vivo records), kaillera_resume_game_end() when it
 // ends. RetroArch takes kaillera_resume_mark() (input frames so far) right
-// after serializing a restore point, and once every PC confirmed that point
-// hands it to kaillera_resume_save() with that mark - saved under
-// records\reconectar, with the mark and the input hash at it.
+// after serializing a restore point and, when the game ends (the player
+// leaves), hands the newest one every PC confirmed to kaillera_resume_save()
+// with that mark - saved under records\reconectar, with the mark and the
+// input hash at it. Every PC saves its own: in a Reconectar the host's is
+// used, or, if its PC has none (it lost power...), another player's PC sends
+// its own (RC_ACTION_NEED_POINT).
 void kaillera_resume_game_start(const char* game);
 void kaillera_resume_game_end();
 void kaillera_resume_track(const void* values, int len);
