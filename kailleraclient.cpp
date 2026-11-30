@@ -754,7 +754,7 @@ extern "C" {
 	void KAILLERA_DLLEXP kailleraShutdown(){
 		// Placar ao vivo: the match being played (no final yet) is interrupted.
 		n02_live_left();
-		kaillera_retryconnect_game_ended();
+		kaillera_retryconnect_game_ended(false);
 		// Kaillera closed during a match (its window shut, so the game never
 		// ended through kailleraEndGame): stop watching the cards and send
 		// what they have now, instead of a watcher running on forever.
@@ -932,7 +932,7 @@ extern "C" {
 		n02_live_left();
 		// Reconectar: the resumed match is over - or, if the host never
 		// released the controls, the attempt is cancelled on WE Camp.
-		kaillera_retryconnect_game_ended();
+		kaillera_retryconnect_game_ended(true);
 #ifdef KAILLERA
 #ifdef RECORDER
 		close_recording();

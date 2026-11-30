@@ -146,8 +146,10 @@ bool kaillera_retryconnect_mconline(char sha[2][65]);
 // The game ended (kailleraEndGame()/kailleraShutdown()): the resumed match
 // stops sending "resume" to WE Camp, and an attempt that never went live
 // (the host didn't release the controls) is cancelled there - the match goes
-// back to being the interrupted one (common/n02_live.h).
-void kaillera_retryconnect_game_ended();
+// back to being the interrupted one (common/n02_live.h). With `reset` (the
+// game's own thread, kailleraEndGame()) the session is closed too, so the
+// next game of this Kaillera session doesn't start as a replay.
+void kaillera_retryconnect_game_ended(bool reset);
 
 // Current position in the replay - for a caller-side progress bar and to
 // compute rewind targets relative to "right now". -1 if no session active.

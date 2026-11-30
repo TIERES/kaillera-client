@@ -102,6 +102,7 @@ static void ResetSession() {
 	g_last_frame_len = 0;
 	g_pending_action = 0;
 	g_total_frames = -1;
+	g_pending_announce_deadline = 0;
 }
 
 bool kaillera_retryconnect_host_select(const char* session_id, const char* when) {
@@ -251,9 +252,19 @@ void kaillera_retryconnect_nak_callback(char* fromUser) {
 	ResetSession();
 }
 
-void kaillera_retryconnect_game_ended() {
+void kaillera_retryconnect_game_ended(bool reset) {
 	// Still serving the replay = the host never released the controls.
 	CancelReconnect();
+	// The attempt is over either way. A session left active (an attempt that
+	// never went live) kept kailleraIsPlaybackMode() on and made the next
+	// game of this Kaillera session - even a normal one - play this replay
+	// instead of the players' input (TIERES x JeffersonCoimbra, 2026-11-30:
+	// three Reconectar attempts in a row). Only from the game's own thread
+	// (kailleraEndGame()): kailleraShutdown() runs on Kaillera's, while the
+	// game may still be reading the replay - and the DLL is unloaded right
+	// after it anyway.
+	if (reset)
+		ResetSession();
 }
 
 int kaillera_retryconnect_modify_play_values(void* values, int size) {
