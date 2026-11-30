@@ -760,6 +760,9 @@ extern "C" {
 		// Placar ao vivo: the match being played (no final yet) is interrupted.
 		n02_live_left();
 		kaillera_retryconnect_game_ended(false);
+		// A saved point still being written: its thread runs this DLL's code,
+		// which goes away right after this returns.
+		kaillera_resume_wait();
 		// Kaillera closed during a match (its window shut, so the game never
 		// ended through kailleraEndGame): stop watching the cards and send
 		// what they have now, instead of a watcher running on forever.

@@ -179,49 +179,106 @@ int kaillera_resume_mark() {
 	return g_track_frames;
 }
 
+// The file is written by a thread of its own: ~5 MB written on the game's
+// thread every ~10 s made the game stutter (Batocera, 2026-11-30). The
+// game's thread only copies it; one write at a time.
+struct ResumeSaveJob {
+	char path[MAX_PATH];
+	char tmp[MAX_PATH];
+	char file[64];
+	ResumeHeader hd;
+	char* data; // state, then picture
+	int size;
+};
+static HANDLE g_save_thread = NULL;
+
+static DWORD WINAPI ResumeSaveThread(LPVOID param) {
+	ResumeSaveJob* job = (ResumeSaveJob*)param;
+	CreateDirectoryA("records", 0);
+	CreateDirectoryA(RESUME_DIR, 0);
+	HANDLE f = CreateFileA(job->tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f != INVALID_HANDLE_VALUE) {
+		DWORD w1 = 0, w2 = 0;
+		bool ok = WriteFile(f, &job->hd, sizeof(job->hd), &w1, NULL) && w1 == sizeof(job->hd)
+			&& WriteFile(f, job->data, (DWORD)job->size, &w2, NULL) && w2 == (DWORD)job->size;
+		CloseHandle(f);
+		if (ok && MoveFileExA(job->tmp, job->path, MOVEFILE_REPLACE_EXISTING)) {
+			// A new game's first point: the right moment to drop the oldest files.
+			static char s_pruned_for[64];
+			if (strcmp(s_pruned_for, job->file) != 0) {
+				strcpy(s_pruned_for, job->file);
+				ResumePrune();
+			}
+		} else {
+			DeleteFileA(job->tmp);
+		}
+	}
+	free(job->data);
+	free(job);
+	return 0;
+}
+
+// No write running (a finished one is released).
+static bool ResumeWriterIdle() {
+	if (g_save_thread == NULL)
+		return true;
+	if (WaitForSingleObject(g_save_thread, 0) == WAIT_TIMEOUT)
+		return false;
+	CloseHandle(g_save_thread);
+	g_save_thread = NULL;
+	return true;
+}
+
+void kaillera_resume_wait() {
+	if (g_save_thread != NULL) {
+		WaitForSingleObject(g_save_thread, 15000);
+		CloseHandle(g_save_thread);
+		g_save_thread = NULL;
+	}
+}
+
 bool kaillera_resume_save(int frame, const void* state, int state_size, const void* image, int image_size) {
 	if (g_track_frames < 0 || frame <= 0 || state == NULL || state_size <= 0 || image_size < 0)
 		return false;
 	const ResumeRingEntry* e = &g_track_ring[frame % RESUME_RING];
 	if (e->frame != frame)
 		return false; // too old - the ring moved on
+	if (!image)
+		image_size = 0;
+	if (!ResumeWriterIdle())
+		return false; // the previous point is still being written - the next one comes in ~10 s
 
-	ResumeHeader hd;
-	memset(&hd, 0, sizeof(hd));
-	memcpy(hd.magic, "KRP1", 4);
-	hd.frame = frame;
-	hd.hash = e->hash;
-	hd.state_size = state_size;
-	hd.image_size = image ? image_size : 0;
-	memcpy(hd.game, g_track_game, sizeof(hd.game));
-	hd.saved_at = (long long)time(0);
-
-	CreateDirectoryA("records", 0);
-	CreateDirectoryA(RESUME_DIR, 0);
-	char path[MAX_PATH], tmp[MAX_PATH];
-	_snprintf(path, sizeof(path), RESUME_DIR "\\%s", g_track_file);
-	path[sizeof(path) - 1] = 0;
-	_snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-	tmp[sizeof(tmp) - 1] = 0;
-
-	HANDLE f = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (f == INVALID_HANDLE_VALUE)
+	ResumeSaveJob* job = (ResumeSaveJob*)calloc(1, sizeof(ResumeSaveJob));
+	if (job == NULL)
 		return false;
-	DWORD w1 = 0, w2 = 0, w3 = 0;
-	bool ok = WriteFile(f, &hd, sizeof(hd), &w1, NULL) && w1 == sizeof(hd)
-		&& WriteFile(f, state, (DWORD)state_size, &w2, NULL) && w2 == (DWORD)state_size;
-	if (ok && hd.image_size > 0)
-		ok = WriteFile(f, image, (DWORD)hd.image_size, &w3, NULL) && w3 == (DWORD)hd.image_size;
-	CloseHandle(f);
-	if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
-		DeleteFileA(tmp);
+	job->size = state_size + image_size;
+	job->data = (char*)malloc(job->size);
+	if (job->data == NULL) {
+		free(job);
 		return false;
 	}
-	// A new game's first point: the right moment to drop the oldest files.
-	static char s_pruned_for[64];
-	if (strcmp(s_pruned_for, g_track_file) != 0) {
-		strcpy(s_pruned_for, g_track_file);
-		ResumePrune();
+	memcpy(job->data, state, state_size);
+	if (image_size > 0)
+		memcpy(job->data + state_size, image, image_size);
+
+	memcpy(job->hd.magic, "KRP1", 4);
+	job->hd.frame = frame;
+	job->hd.hash = e->hash;
+	job->hd.state_size = state_size;
+	job->hd.image_size = image_size;
+	memcpy(job->hd.game, g_track_game, sizeof(job->hd.game));
+	job->hd.saved_at = (long long)time(0);
+	strcpy(job->file, g_track_file);
+	_snprintf(job->path, sizeof(job->path), RESUME_DIR "\\%s", g_track_file);
+	job->path[sizeof(job->path) - 1] = 0;
+	_snprintf(job->tmp, sizeof(job->tmp), "%s.tmp", job->path);
+	job->tmp[sizeof(job->tmp) - 1] = 0;
+
+	g_save_thread = CreateThread(NULL, 0, ResumeSaveThread, job, 0, NULL);
+	if (g_save_thread == NULL) {
+		free(job->data);
+		free(job);
+		return false;
 	}
 	return true;
 }

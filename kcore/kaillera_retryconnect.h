@@ -156,6 +156,9 @@ void kaillera_resume_game_end();
 void kaillera_resume_track(const void* values, int len);
 int kaillera_resume_mark();
 bool kaillera_resume_save(int frame, const void* state, int state_size, const void* image, int image_size);
+// kaillera_resume_save() writes from a thread of its own: waits for it
+// (kailleraShutdown(), before the DLL is unloaded).
+void kaillera_resume_wait();
 
 // Host, once, early in a Reconectar replay: the saved point that matches the
 // chosen replay (found when it was opened), state + picture bytes into buf -
