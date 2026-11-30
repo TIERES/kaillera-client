@@ -11,6 +11,7 @@
 #include "p2p_ui.h"
 #include "kaillera_ui.h"
 #include "kcore/kaillera_retryconnect.h"
+#include "kcore/k_instruction.h" // RC_ACTION_*
 #include "player.h"
 #include "common/krec_reader.h"
 
@@ -1639,7 +1640,21 @@ extern "C" {
 	   when there's nothing new. */
 	int KAILLERA_DLLEXP kailleraRetryConnectPoll(int* outAction, int* outFrameIndex){
 		kaillera_retryconnect_pump();
-		return kaillera_retryconnect_poll(outAction, outFrameIndex) ? 1 : 0;
+		if (kaillera_retryconnect_poll(outAction, outFrameIndex))
+			return 1;
+		// The game is over (Drop, Leave, the room closed): RetroArch only
+		// notices in its next kailleraModifyPlayValues(), which it doesn't
+		// call while paused - so a Reconectar player paused waiting for the
+		// host stayed paused for good, the room already gone (2026-11-30).
+		// RESUME brings it back to a frame, whose kailleraModifyPlayValues()
+		// returns -1 and ends the game the usual way. RetroArch polls this
+		// during a game only; running, the RESUME changes nothing.
+		if (KSSDFA.state != 2) {
+			if (outAction) *outAction = RC_ACTION_RESUME;
+			if (outFrameIndex) *outFrameIndex = 0;
+			return 1;
+		}
+		return 0;
 	}
 
 	/* True for every client (host or peer) while a retry-connect session is

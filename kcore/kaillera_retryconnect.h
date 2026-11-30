@@ -143,6 +143,12 @@ int kaillera_retryconnect_multitap();
 // The resumed match reuses them read-only - its saves aren't sent back.
 bool kaillera_retryconnect_mconline(char sha[2][65]);
 
+// A player dropped (GAMRDROP, kaillera_core.cpp): true when, on a peer, it was
+// the host while the replay was still being served - nobody is left to steer
+// it or go live, so the caller ends this player's game too (TIERES test,
+// 2026-11-30: the peer stayed paused on the replay after the host's Drop).
+bool kaillera_retryconnect_host_dropped(const char* nick);
+
 // The game ended (kailleraEndGame()/kailleraShutdown()): the resumed match
 // stops sending "resume" to WE Camp, and an attempt that never went live
 // (the host didn't release the controls) is cancelled there - the match goes

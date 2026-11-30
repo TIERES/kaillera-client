@@ -17,6 +17,9 @@ int p2p_GetTime();
 
 static bool g_active = false;
 static char g_session_id[64];
+// Who chose the replay (on a peer; empty on the host) - see
+// kaillera_retryconnect_host_dropped().
+static char g_host_nick[32];
 static krec_reader g_reader;
 static int g_total_frames = -1; // cached once at open - see kaillera_retryconnect_get_total_frames()
 
@@ -98,6 +101,7 @@ static void CancelReconnect() {
 
 static void ResetSession() {
 	g_active = false;
+	g_host_nick[0] = 0;
 	g_reader.close();
 	g_last_frame_len = 0;
 	g_pending_action = 0;
@@ -123,6 +127,7 @@ bool kaillera_retryconnect_host_select(const char* session_id, const char* when)
 
 	strncpy(g_session_id, session_id, sizeof(g_session_id) - 1);
 	g_session_id[sizeof(g_session_id) - 1] = 0;
+	g_host_nick[0] = 0;
 	g_active = true;
 	g_last_frame_len = 0;
 	g_pending_action = 0;
@@ -179,6 +184,8 @@ void kaillera_retryconnect_select_callback(char* fromUser, char* session_id) {
 
 	strncpy(g_session_id, session_id, sizeof(g_session_id) - 1);
 	g_session_id[sizeof(g_session_id) - 1] = 0;
+	strncpy(g_host_nick, fromUser ? fromUser : "", sizeof(g_host_nick) - 1);
+	g_host_nick[sizeof(g_host_nick) - 1] = 0;
 	g_active = true;
 	g_last_frame_len = 0;
 	g_pending_action = 0;
@@ -244,6 +251,12 @@ bool kaillera_retryconnect_poll(int* out_action, int* out_frame_index) {
 	if (out_frame_index) *out_frame_index = g_pending_frame;
 	g_pending_action = 0;
 	return true;
+}
+
+bool kaillera_retryconnect_host_dropped(const char* nick) {
+	if (!g_active || kaillera_retryconnect_can_control() || g_host_nick[0] == 0 || nick == NULL)
+		return false;
+	return strcmp(nick, g_host_nick) == 0;
 }
 
 void kaillera_retryconnect_nak_callback(char* fromUser) {
