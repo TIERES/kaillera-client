@@ -128,6 +128,12 @@ static unsigned long long ResumeHash(unsigned long long h, const void* values, i
 	return h;
 }
 
+// qsort()'s comparator is __cdecl - this project defaults to __stdcall (/Gz),
+// so strcmp itself can't be passed in the x86 build.
+static int __cdecl ResumeNameCompare(const void* a, const void* b) {
+	return strcmp((const char*)a, (const char*)b);
+}
+
 // Keeps the newest RESUME_KEEP files (their names are the games' start times).
 static void ResumePrune() {
 	char names[64][64];
@@ -143,7 +149,7 @@ static void ResumePrune() {
 		}
 	} while (FindNextFileA(h, &fd));
 	FindClose(h);
-	qsort(names, count, sizeof(names[0]), (int (*)(const void*, const void*))strcmp);
+	qsort(names, count, sizeof(names[0]), ResumeNameCompare);
 	for (int i = 0; i < count - RESUME_KEEP; i++) {
 		char path[MAX_PATH];
 		_snprintf(path, sizeof(path), RESUME_DIR "\\%s", names[i]);
