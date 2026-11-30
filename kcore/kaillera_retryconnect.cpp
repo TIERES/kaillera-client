@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "kaillera_retryconnect.h"
 #include "kaillera_core.h"
@@ -60,6 +61,275 @@ static void FormatReplayWhen(const char* when, char* out, size_t cap) {
 	out[n] = 0;
 }
 
+///////////////////////////////////////////////////////////////////////////////
+// Resume points ("ponto salvo"). During a live game RetroArch's desync
+// detector serializes the core every ~10 s on every PC and checks that all
+// of them got the same state. Each confirmed one is saved here, so a
+// Reconectar of that match can open the replay right at the last one instead
+// of the host fast-forwarding the whole match (Walter, 2026-11-30).
+//
+// A point is tied to the replay by the input itself, not by a session id
+// (the PC that didn't stream doesn't know it): the frame count and a running
+// hash of every input record up to the point. The replay WE Camp keeps is
+// the Stream ao vivo, whose input records are exactly what
+// kailleraModifyPlayValues() returned, one per call from the game's start
+// (kailleraclient.cpp) - so the same count and hash over the downloaded
+// .krec say that this point is this replay at this exact frame. Anything
+// else (another match, a stream with a hole) just doesn't match, and the
+// Reconectar works as before.
+///////////////////////////////////////////////////////////////////////////////
+
+#define RESUME_DIR   "records\\reconectar"
+#define RESUME_RING  4096  // input frames whose hash is kept (~68 s at 60 fps)
+#define RESUME_KEEP  10    // newest games kept (one file each, ~4.5 MB)
+#define RESUME_RECORD_MAX 509 // n02_stream_push_frame()'s length cap
+
+#pragma pack(push, 1)
+struct ResumeHeader {
+	char magic[4];           // "KRP1"
+	int frame;               // input records consumed when it was taken
+	unsigned long long hash; // ResumeHash() of those records
+	int state_size;          // core_serialize() bytes...
+	int image_size;          // ...then the picture + trailer (retroarch-k3's rc_state_image_t), maybe 0
+	char game[128];
+	long long saved_at;      // time()
+};
+#pragma pack(pop)
+
+struct ResumeRingEntry {
+	int frame;
+	unsigned long long hash;
+};
+static ResumeRingEntry g_track_ring[RESUME_RING];
+static int g_track_frames = -1; // -1: no game being tracked
+static unsigned long long g_track_hash;
+static char g_track_game[128];
+static char g_track_file[64];
+
+// The point found for the replay the host just chose.
+static char g_resume_path[MAX_PATH];
+static int g_resume_frame = -1;
+static bool g_resume_taken = false;
+
+static unsigned long long ResumeHash(unsigned long long h, const void* values, int len) {
+	const unsigned char* p = (const unsigned char*)values;
+	unsigned short l = (unsigned short)len;
+	h = (h ^ (l & 0xFF)) * 0x100000001B3ULL;
+	h = (h ^ (l >> 8)) * 0x100000001B3ULL;
+	for (int i = 0; i < len; i++)
+		h = (h ^ p[i]) * 0x100000001B3ULL;
+	return h;
+}
+
+// Keeps the newest RESUME_KEEP files (their names are the games' start times).
+static void ResumePrune() {
+	char names[64][64];
+	int count = 0;
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA(RESUME_DIR "\\*.krp", &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		if (count < 64 && strlen(fd.cFileName) < sizeof(names[0])) {
+			strcpy(names[count], fd.cFileName);
+			count++;
+		}
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+	qsort(names, count, sizeof(names[0]), (int (*)(const void*, const void*))strcmp);
+	for (int i = 0; i < count - RESUME_KEEP; i++) {
+		char path[MAX_PATH];
+		_snprintf(path, sizeof(path), RESUME_DIR "\\%s", names[i]);
+		path[sizeof(path) - 1] = 0;
+		DeleteFileA(path);
+	}
+}
+
+void kaillera_resume_game_start(const char* game) {
+	for (int i = 0; i < RESUME_RING; i++)
+		g_track_ring[i].frame = -1;
+	g_track_frames = 0;
+	g_track_hash = 0xCBF29CE484222325ULL;
+	strncpy(g_track_game, game ? game : "", sizeof(g_track_game) - 1);
+	g_track_game[sizeof(g_track_game) - 1] = 0;
+	time_t t = time(0);
+	tm* lt = localtime(&t);
+	if (lt == NULL || strftime(g_track_file, sizeof(g_track_file), "%Y%m%d-%H%M%S.krp", lt) == 0)
+		_snprintf(g_track_file, sizeof(g_track_file), "%lld.krp", (long long)t);
+	g_track_file[sizeof(g_track_file) - 1] = 0;
+}
+
+void kaillera_resume_game_end() {
+	g_track_frames = -1;
+}
+
+void kaillera_resume_track(const void* values, int len) {
+	if (g_track_frames < 0)
+		return;
+	if (len < 0) len = 0;
+	if (len > RESUME_RECORD_MAX) len = RESUME_RECORD_MAX;
+	g_track_hash = ResumeHash(g_track_hash, values, len);
+	g_track_frames++;
+	ResumeRingEntry* e = &g_track_ring[g_track_frames % RESUME_RING];
+	e->frame = g_track_frames;
+	e->hash = g_track_hash;
+}
+
+int kaillera_resume_mark() {
+	return g_track_frames;
+}
+
+bool kaillera_resume_save(int frame, const void* state, int state_size, const void* image, int image_size) {
+	if (g_track_frames < 0 || frame <= 0 || state == NULL || state_size <= 0 || image_size < 0)
+		return false;
+	const ResumeRingEntry* e = &g_track_ring[frame % RESUME_RING];
+	if (e->frame != frame)
+		return false; // too old - the ring moved on
+
+	ResumeHeader hd;
+	memset(&hd, 0, sizeof(hd));
+	memcpy(hd.magic, "KRP1", 4);
+	hd.frame = frame;
+	hd.hash = e->hash;
+	hd.state_size = state_size;
+	hd.image_size = image ? image_size : 0;
+	memcpy(hd.game, g_track_game, sizeof(hd.game));
+	hd.saved_at = (long long)time(0);
+
+	CreateDirectoryA("records", 0);
+	CreateDirectoryA(RESUME_DIR, 0);
+	char path[MAX_PATH], tmp[MAX_PATH];
+	_snprintf(path, sizeof(path), RESUME_DIR "\\%s", g_track_file);
+	path[sizeof(path) - 1] = 0;
+	_snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	tmp[sizeof(tmp) - 1] = 0;
+
+	HANDLE f = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return false;
+	DWORD w1 = 0, w2 = 0, w3 = 0;
+	bool ok = WriteFile(f, &hd, sizeof(hd), &w1, NULL) && w1 == sizeof(hd)
+		&& WriteFile(f, state, (DWORD)state_size, &w2, NULL) && w2 == (DWORD)state_size;
+	if (ok && hd.image_size > 0)
+		ok = WriteFile(f, image, (DWORD)hd.image_size, &w3, NULL) && w3 == (DWORD)hd.image_size;
+	CloseHandle(f);
+	if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+		DeleteFileA(tmp);
+		return false;
+	}
+	// A new game's first point: the right moment to drop the oldest files.
+	static char s_pruned_for[64];
+	if (strcmp(s_pruned_for, g_track_file) != 0) {
+		strcpy(s_pruned_for, g_track_file);
+		ResumePrune();
+	}
+	return true;
+}
+
+// Host, right after the replay was opened: the newest saved point whose frame
+// count and input hash match this replay. Sets g_resume_*.
+static void FindResumePoint() {
+	struct Candidate {
+		char path[MAX_PATH];
+		int frame;
+		unsigned long long hash;
+	};
+	static Candidate cands[32];
+	int count = 0, max_frame = 0;
+
+	g_resume_frame = -1;
+	g_resume_path[0] = 0;
+	g_resume_taken = false;
+	if (g_total_frames <= 0)
+		return;
+
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA(RESUME_DIR "\\*.krp", &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		if (count >= 32)
+			break;
+		char path[MAX_PATH];
+		_snprintf(path, sizeof(path), RESUME_DIR "\\%s", fd.cFileName);
+		path[sizeof(path) - 1] = 0;
+		HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (f == INVALID_HANDLE_VALUE)
+			continue;
+		ResumeHeader hd;
+		DWORD got = 0;
+		BOOL rd = ReadFile(f, &hd, sizeof(hd), &got, NULL);
+		CloseHandle(f);
+		hd.game[sizeof(hd.game) - 1] = 0;
+		if (!rd || got != sizeof(hd) || memcmp(hd.magic, "KRP1", 4) != 0
+				|| hd.frame <= 0 || hd.frame >= g_total_frames || hd.state_size <= 0
+				|| strcmp(hd.game, g_reader.gameName) != 0)
+			continue;
+		strcpy(cands[count].path, path);
+		cands[count].frame = hd.frame;
+		cands[count].hash = hd.hash;
+		if (hd.frame > max_frame)
+			max_frame = hd.frame;
+		count++;
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+	if (count == 0)
+		return;
+
+	// One pass over the replay's input, the same hash as kaillera_resume_track().
+	krec_reader scan;
+	if (!scan.open_from_memory(g_reader.buffer, (DWORD)(g_reader.end - g_reader.buffer)))
+		return;
+	unsigned long long hash = 0xCBF29CE484222325ULL;
+	char values[RESUME_RECORD_MAX];
+	while (scan.frame_index() < max_frame) {
+		int len = 0;
+		int rt = scan.next_record(values, sizeof(values), &len);
+		if (rt == KREC_EOF)
+			break;
+		if (rt != KREC_INPUT)
+			continue;
+		hash = ResumeHash(hash, values, len > RESUME_RECORD_MAX ? RESUME_RECORD_MAX : len);
+		for (int i = 0; i < count; i++) {
+			if (cands[i].frame == scan.frame_index() && cands[i].hash == hash && cands[i].frame > g_resume_frame) {
+				g_resume_frame = cands[i].frame;
+				strcpy(g_resume_path, cands[i].path);
+			}
+		}
+	}
+	scan.close(); // not owning - g_reader's buffer stays
+
+	if (g_resume_frame > 0) {
+		int at = g_resume_frame / 60, left = (g_total_frames - g_resume_frame) / 60;
+		kaillera_core_debug("Reconectar: ponto salvo desta partida aos %d:%02d do replay (%d s antes do fim) - o replay abre direto nele.",
+			at / 60, at % 60, left);
+	}
+}
+
+int kaillera_retryconnect_take_resume_point(void* buf, int cap, int state_size, int* out_frame) {
+	if (!kaillera_retryconnect_can_control() || g_resume_frame <= 0 || g_resume_taken || buf == NULL)
+		return -1;
+	g_resume_taken = true; // one try per Reconectar
+	HANDLE f = CreateFileA(g_resume_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return -1;
+	ResumeHeader hd;
+	DWORD got = 0;
+	int size = -1;
+	// state_size: this core's - a point from another core version doesn't fit.
+	if (ReadFile(f, &hd, sizeof(hd), &got, NULL) && got == sizeof(hd)
+			&& hd.state_size > 0 && hd.state_size == state_size && hd.image_size >= 0
+			&& (long long)hd.state_size + hd.image_size <= cap) {
+		DWORD want = (DWORD)(hd.state_size + hd.image_size);
+		if (ReadFile(f, buf, want, &got, NULL) && got == want) {
+			size = (int)want;
+			if (out_frame) *out_frame = hd.frame;
+		}
+	}
+	CloseHandle(f);
+	return size;
+}
+
 bool kaillera_retryconnect_active() {
 	return g_active;
 }
@@ -102,6 +372,9 @@ static void CancelReconnect() {
 static void ResetSession() {
 	g_active = false;
 	g_host_nick[0] = 0;
+	g_resume_frame = -1;
+	g_resume_path[0] = 0;
+	g_resume_taken = false;
 	g_reader.close();
 	g_last_frame_len = 0;
 	g_pending_action = 0;
@@ -132,6 +405,7 @@ bool kaillera_retryconnect_host_select(const char* session_id, const char* when)
 	g_last_frame_len = 0;
 	g_pending_action = 0;
 	g_total_frames = g_reader.count_total_frames();
+	FindResumePoint();
 	AnnounceReconnect(session_id);
 
 	unsigned short len = (unsigned short)strlen(session_id);

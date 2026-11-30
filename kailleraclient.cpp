@@ -424,6 +424,10 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 	strncpy(GameName, (game != NULL) ? game : "", sizeof(GameName) - 1);
 	GameName[sizeof(GameName) - 1] = 0;
 
+	// Reconectar's saved points: this game's input from its first frame, the
+	// same records the stream below starts with.
+	kaillera_resume_game_start(GameName);
+
 	// The live game's memory card slots, before anything below asks
 	// (CurrentGameMcSlots()). P2P works them out now - the chat that came in
 	// with the other end's "Ready" was delivered after it (p2p_core).
@@ -909,6 +913,7 @@ extern "C" {
 				RecordingBuffer.write();
 			}
 			n02_stream_push_frame(values, siz);
+			kaillera_resume_track(values, siz); // the same record, for Reconectar's saved points
 			return siz;
 
 #else
@@ -934,6 +939,7 @@ extern "C" {
 		// Reconectar: the resumed match is over - or, if the host never
 		// released the controls, the attempt is cancelled on WE Camp.
 		kaillera_retryconnect_game_ended(true);
+		kaillera_resume_game_end();
 #ifdef KAILLERA
 #ifdef RECORDER
 		close_recording();
@@ -1707,6 +1713,23 @@ extern "C" {
 	}
 	int KAILLERA_DLLEXP kailleraRetryConnectGetTotalFrames(){
 		return kaillera_retryconnect_get_total_frames();
+	}
+
+	/* Reconectar's saved points (kcore/kaillera_retryconnect.h). Mark: the
+	   input frames of this game so far - taken right after RetroArch
+	   serializes a restore point. Save: that point, once every PC confirmed
+	   it (state, then the picture + trailer; returns 1 if written). */
+	int KAILLERA_DLLEXP kailleraResumePointMark(){
+		return kaillera_resume_mark();
+	}
+	int KAILLERA_DLLEXP kailleraResumePointSave(int frame, const void* state, int stateSize, const void* image, int imageSize){
+		return kaillera_resume_save(frame, state, stateSize, image, imageSize) ? 1 : 0;
+	}
+	/* Host, early in a Reconectar replay: the saved point matching the chosen
+	   replay, into buf (state + picture), and its frame - or -1 (also when
+	   its state isn't stateSize bytes, this core's). Once. */
+	int KAILLERA_DLLEXP kailleraRetryConnectTakeResumePoint(void* buf, int cap, int stateSize, int* outFrame){
+		return kaillera_retryconnect_take_resume_point(buf, cap, stateSize, outFrame);
 	}
 	void KAILLERA_DLLEXP kailleraRetryConnectSeekLocal(int frame_index){
 		kaillera_retryconnect_seek_local(frame_index);
