@@ -495,6 +495,11 @@ void kaillera_ProcessGeneralInstruction(k_instruction * ki) {
 			} else {
 				// Only notify for remote players dropping
 				kaillera_player_dropped_callback(ki->user, gdpl);
+				// Reconectar: the host left before going live - the attempt
+				// is over here too (kailleraRetryConnectPoll() gets a paused
+				// RetroArch to notice, see kailleraclient.cpp).
+				if (kaillera_retryconnect_host_dropped(ki->user))
+					kaillera_end_game_callback();
 			}
 			break;
 		}

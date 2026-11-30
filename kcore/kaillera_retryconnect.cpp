@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "kaillera_retryconnect.h"
 #include "kaillera_core.h"
@@ -17,6 +18,9 @@ int p2p_GetTime();
 
 static bool g_active = false;
 static char g_session_id[64];
+// Who chose the replay (on a peer; empty on the host) - see
+// kaillera_retryconnect_host_dropped().
+static char g_host_nick[32];
 static krec_reader g_reader;
 static int g_total_frames = -1; // cached once at open - see kaillera_retryconnect_get_total_frames()
 
@@ -55,6 +59,400 @@ static void FormatReplayWhen(const char* when, char* out, size_t cap) {
 	for (size_t i = 0; i < n; i++)
 		out[i] = (when[i] == '-') ? '/' : when[i];
 	out[n] = 0;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Resume points ("ponto salvo"). During a live game RetroArch's desync
+// detector serializes the core every ~10 s on every PC and checks that all
+// of them got the same state. When the game ends (the player leaves) the
+// newest confirmed one is saved here - every PC saves its own, nothing is
+// written during the match - so a Reconectar of that match can open the
+// replay right there instead of the host fast-forwarding the whole match
+// (Walter, 2026-11-30). A host whose PC has none gets another player's
+// (SupplyResumePoint()).
+//
+// A point is tied to the replay by the input itself, not by a session id
+// (the PC that didn't stream doesn't know it): the frame count and a running
+// hash of every input record up to the point. The replay WE Camp keeps is
+// the Stream ao vivo, whose input records are exactly what
+// kailleraModifyPlayValues() returned, one per call from the game's start
+// (kailleraclient.cpp) - so the same count and hash over the downloaded
+// .krec say that this point is this replay at this exact frame. Anything
+// else (another match, a stream with a hole) just doesn't match, and the
+// Reconectar works as before.
+///////////////////////////////////////////////////////////////////////////////
+
+#define RESUME_DIR   "records\\reconectar"
+#define RESUME_MARKS 16    // restore points marked (RetroArch keeps 6 at a time)
+#define RESUME_KEEP  10    // newest games kept (one file each, ~4.5 MB)
+#define RESUME_RECORD_MAX 509 // n02_stream_push_frame()'s length cap
+
+#pragma pack(push, 1)
+struct ResumeHeader {
+	char magic[4];           // "KRP1"
+	int frame;               // input records consumed when it was taken
+	unsigned long long hash; // ResumeHash() of those records
+	int state_size;          // core_serialize() bytes...
+	int image_size;          // ...then the picture + trailer (retroarch-k3's rc_state_image_t), maybe 0
+	char game[128];
+	long long saved_at;      // time()
+};
+#pragma pack(pop)
+
+// The input count and hash at each restore point RetroArch marked
+// (kaillera_resume_mark()) - the one saved can be from well before the game
+// ended (a desync stops the points).
+struct ResumeMark {
+	int frame;
+	unsigned long long hash;
+};
+static ResumeMark g_marks[RESUME_MARKS];
+static int g_marks_next = 0;
+static int g_track_frames = -1; // -1: no game being tracked
+static unsigned long long g_track_hash;
+static char g_track_game[128];
+static char g_track_file[64];
+
+// The point found for the replay the host just chose.
+static char g_resume_path[MAX_PATH];
+static int g_resume_frame = -1;
+static bool g_resume_taken = false;
+
+static unsigned long long ResumeHash(unsigned long long h, const void* values, int len) {
+	const unsigned char* p = (const unsigned char*)values;
+	unsigned short l = (unsigned short)len;
+	h = (h ^ (l & 0xFF)) * 0x100000001B3ULL;
+	h = (h ^ (l >> 8)) * 0x100000001B3ULL;
+	for (int i = 0; i < len; i++)
+		h = (h ^ p[i]) * 0x100000001B3ULL;
+	return h;
+}
+
+// Keeps the newest RESUME_KEEP files (their names are the games' start times).
+static void ResumePrune() {
+	char names[64][64];
+	int count = 0;
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA(RESUME_DIR "\\*.krp", &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		if (count < 64 && strlen(fd.cFileName) < sizeof(names[0])) {
+			strcpy(names[count], fd.cFileName);
+			count++;
+		}
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+	qsort(names, count, sizeof(names[0]), (int (*)(const void*, const void*))strcmp);
+	for (int i = 0; i < count - RESUME_KEEP; i++) {
+		char path[MAX_PATH];
+		_snprintf(path, sizeof(path), RESUME_DIR "\\%s", names[i]);
+		path[sizeof(path) - 1] = 0;
+		DeleteFileA(path);
+	}
+}
+
+void kaillera_resume_game_start(const char* game) {
+	for (int i = 0; i < RESUME_MARKS; i++)
+		g_marks[i].frame = -1;
+	g_marks_next = 0;
+	g_track_frames = 0;
+	g_track_hash = 0xCBF29CE484222325ULL;
+	strncpy(g_track_game, game ? game : "", sizeof(g_track_game) - 1);
+	g_track_game[sizeof(g_track_game) - 1] = 0;
+	time_t t = time(0);
+	tm* lt = localtime(&t);
+	if (lt == NULL || strftime(g_track_file, sizeof(g_track_file), "%Y%m%d-%H%M%S.krp", lt) == 0)
+		_snprintf(g_track_file, sizeof(g_track_file), "%lld.krp", (long long)t);
+	g_track_file[sizeof(g_track_file) - 1] = 0;
+}
+
+void kaillera_resume_game_end() {
+	g_track_frames = -1;
+}
+
+void kaillera_resume_track(const void* values, int len) {
+	if (g_track_frames < 0)
+		return;
+	if (len < 0) len = 0;
+	if (len > RESUME_RECORD_MAX) len = RESUME_RECORD_MAX;
+	g_track_hash = ResumeHash(g_track_hash, values, len);
+	g_track_frames++;
+}
+
+int kaillera_resume_mark() {
+	if (g_track_frames < 0)
+		return -1;
+	ResumeMark* m = &g_marks[g_marks_next++ % RESUME_MARKS];
+	m->frame = g_track_frames;
+	m->hash = g_track_hash;
+	return g_track_frames;
+}
+
+// The file is written by a thread of its own: ~5 MB written on the game's
+// thread every ~10 s made the game stutter (Batocera, 2026-11-30). The
+// game's thread only copies it; one write at a time.
+struct ResumeSaveJob {
+	char path[MAX_PATH];
+	char tmp[MAX_PATH];
+	char file[64];
+	ResumeHeader hd;
+	char* data; // state, then picture
+	int size;
+};
+static HANDLE g_save_thread = NULL;
+// kailleraShutdown() already waited: the DLL is about to be unloaded, so a
+// later save (Kaillera closed mid-game - RetroArch ends the game right after)
+// is written right away instead of on a thread that would outlive it.
+static bool g_save_inline = false;
+
+static DWORD WINAPI ResumeSaveThread(LPVOID param) {
+	ResumeSaveJob* job = (ResumeSaveJob*)param;
+	CreateDirectoryA("records", 0);
+	CreateDirectoryA(RESUME_DIR, 0);
+	HANDLE f = CreateFileA(job->tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f != INVALID_HANDLE_VALUE) {
+		DWORD w1 = 0, w2 = 0;
+		bool ok = WriteFile(f, &job->hd, sizeof(job->hd), &w1, NULL) && w1 == sizeof(job->hd)
+			&& WriteFile(f, job->data, (DWORD)job->size, &w2, NULL) && w2 == (DWORD)job->size;
+		CloseHandle(f);
+		if (ok && MoveFileExA(job->tmp, job->path, MOVEFILE_REPLACE_EXISTING)) {
+			// A new game's first point: the right moment to drop the oldest files.
+			static char s_pruned_for[64];
+			if (strcmp(s_pruned_for, job->file) != 0) {
+				strcpy(s_pruned_for, job->file);
+				ResumePrune();
+			}
+		} else {
+			DeleteFileA(job->tmp);
+		}
+	}
+	free(job->data);
+	free(job);
+	return 0;
+}
+
+// No write running (a finished one is released).
+static bool ResumeWriterIdle() {
+	if (g_save_thread == NULL)
+		return true;
+	if (WaitForSingleObject(g_save_thread, 0) == WAIT_TIMEOUT)
+		return false;
+	CloseHandle(g_save_thread);
+	g_save_thread = NULL;
+	return true;
+}
+
+void kaillera_resume_wait() {
+	if (g_save_thread != NULL) {
+		WaitForSingleObject(g_save_thread, 15000);
+		CloseHandle(g_save_thread);
+		g_save_thread = NULL;
+	}
+	g_save_inline = true;
+}
+
+bool kaillera_resume_save(int frame, const void* state, int state_size, const void* image, int image_size) {
+	if (g_track_frames < 0 || frame <= 0 || state == NULL || state_size <= 0 || image_size < 0)
+		return false;
+	const ResumeMark* e = NULL;
+	for (int i = 0; i < RESUME_MARKS; i++) {
+		if (g_marks[i].frame == frame) {
+			e = &g_marks[i];
+			break;
+		}
+	}
+	if (e == NULL)
+		return false; // not a marked point (or marked too long ago)
+	if (!image)
+		image_size = 0;
+	if (!ResumeWriterIdle())
+		return false; // the previous point is still being written - the next one comes in ~10 s
+
+	ResumeSaveJob* job = (ResumeSaveJob*)calloc(1, sizeof(ResumeSaveJob));
+	if (job == NULL)
+		return false;
+	job->size = state_size + image_size;
+	job->data = (char*)malloc(job->size);
+	if (job->data == NULL) {
+		free(job);
+		return false;
+	}
+	memcpy(job->data, state, state_size);
+	if (image_size > 0)
+		memcpy(job->data + state_size, image, image_size);
+
+	memcpy(job->hd.magic, "KRP1", 4);
+	job->hd.frame = frame;
+	job->hd.hash = e->hash;
+	job->hd.state_size = state_size;
+	job->hd.image_size = image_size;
+	memcpy(job->hd.game, g_track_game, sizeof(job->hd.game));
+	job->hd.saved_at = (long long)time(0);
+	strcpy(job->file, g_track_file);
+	_snprintf(job->path, sizeof(job->path), RESUME_DIR "\\%s", g_track_file);
+	job->path[sizeof(job->path) - 1] = 0;
+	_snprintf(job->tmp, sizeof(job->tmp), "%s.tmp", job->path);
+	job->tmp[sizeof(job->tmp) - 1] = 0;
+
+	if (g_save_inline) {
+		ResumeSaveThread(job);
+		return true;
+	}
+	g_save_thread = CreateThread(NULL, 0, ResumeSaveThread, job, 0, NULL);
+	if (g_save_thread == NULL) {
+		free(job->data);
+		free(job);
+		return false;
+	}
+	return true;
+}
+
+// Host, right after the replay was opened: the newest saved point whose frame
+// count and input hash match this replay. Sets g_resume_*.
+static void FindResumePoint() {
+	struct Candidate {
+		char path[MAX_PATH];
+		int frame;
+		unsigned long long hash;
+	};
+	static Candidate cands[32];
+	int count = 0, max_frame = 0;
+
+	g_resume_frame = -1;
+	g_resume_path[0] = 0;
+	g_resume_taken = false;
+	if (g_total_frames <= 0)
+		return;
+
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA(RESUME_DIR "\\*.krp", &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		if (count >= 32)
+			break;
+		char path[MAX_PATH];
+		_snprintf(path, sizeof(path), RESUME_DIR "\\%s", fd.cFileName);
+		path[sizeof(path) - 1] = 0;
+		HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (f == INVALID_HANDLE_VALUE)
+			continue;
+		ResumeHeader hd;
+		DWORD got = 0;
+		BOOL rd = ReadFile(f, &hd, sizeof(hd), &got, NULL);
+		CloseHandle(f);
+		hd.game[sizeof(hd.game) - 1] = 0;
+		if (!rd || got != sizeof(hd) || memcmp(hd.magic, "KRP1", 4) != 0
+				|| hd.frame <= 0 || hd.frame >= g_total_frames || hd.state_size <= 0
+				|| strcmp(hd.game, g_reader.gameName) != 0)
+			continue;
+		strcpy(cands[count].path, path);
+		cands[count].frame = hd.frame;
+		cands[count].hash = hd.hash;
+		if (hd.frame > max_frame)
+			max_frame = hd.frame;
+		count++;
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+	if (count == 0)
+		return;
+
+	// One pass over the replay's input, the same hash as kaillera_resume_track().
+	krec_reader scan;
+	if (!scan.open_from_memory(g_reader.buffer, (DWORD)(g_reader.end - g_reader.buffer)))
+		return;
+	unsigned long long hash = 0xCBF29CE484222325ULL;
+	char values[RESUME_RECORD_MAX];
+	while (scan.frame_index() < max_frame) {
+		int len = 0;
+		int rt = scan.next_record(values, sizeof(values), &len);
+		if (rt == KREC_EOF)
+			break;
+		if (rt != KREC_INPUT)
+			continue;
+		hash = ResumeHash(hash, values, len > RESUME_RECORD_MAX ? RESUME_RECORD_MAX : len);
+		for (int i = 0; i < count; i++) {
+			if (cands[i].frame == scan.frame_index() && cands[i].hash == hash && cands[i].frame > g_resume_frame) {
+				g_resume_frame = cands[i].frame;
+				strcpy(g_resume_path, cands[i].path);
+			}
+		}
+	}
+	scan.close(); // not owning - g_reader's buffer stays
+
+	if (g_resume_frame > 0 && kaillera_retryconnect_can_control()) {
+		int at = g_resume_frame / 60, left = (g_total_frames - g_resume_frame) / 60;
+		kaillera_core_debug("Reconectar: ponto salvo desta partida aos %d:%02d do replay (%d s antes do fim) - o replay abre direto nele.",
+			at / 60, at % 60, left);
+	}
+}
+
+int kaillera_retryconnect_take_resume_point(void* buf, int cap, int state_size, int* out_frame) {
+	if (!kaillera_retryconnect_can_control() || g_resume_frame <= 0 || g_resume_taken || buf == NULL)
+		return -1;
+	g_resume_taken = true; // one try per Reconectar
+	HANDLE f = CreateFileA(g_resume_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return -1;
+	ResumeHeader hd;
+	DWORD got = 0;
+	int size = -1;
+	// state_size: this core's - a point from another core version doesn't fit.
+	if (ReadFile(f, &hd, sizeof(hd), &got, NULL) && got == sizeof(hd)
+			&& hd.state_size > 0 && hd.state_size == state_size && hd.image_size >= 0
+			&& (long long)hd.state_size + hd.image_size <= cap) {
+		DWORD want = (DWORD)(hd.state_size + hd.image_size);
+		if (ReadFile(f, buf, want, &got, NULL) && got == want) {
+			size = (int)want;
+			if (out_frame) *out_frame = hd.frame;
+		}
+	}
+	CloseHandle(f);
+	return size;
+}
+
+// A player's PC, when the host has no saved point for the chosen replay
+// (RC_ACTION_NEED_POINT - its PC lost power, say, and never saved one): this
+// PC's matching point goes to the replay's state on WE Camp and everyone -
+// the host and this PC too - loads it like a pause (RC_ACTION_STATE_READY).
+// The host keeps the controls; it's just where the replay opens.
+static void SupplyResumePoint(const char* host) {
+	if (!g_active || kaillera_retryconnect_can_control() || g_resume_frame <= 0 || g_resume_taken)
+		return;
+	g_resume_taken = true;
+	HANDLE f = CreateFileA(g_resume_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return;
+	ResumeHeader hd;
+	DWORD got = 0;
+	char* data = NULL;
+	int size = 0;
+	if (ReadFile(f, &hd, sizeof(hd), &got, NULL) && got == sizeof(hd)
+			&& hd.state_size > 0 && hd.image_size >= 0) {
+		size = hd.state_size + hd.image_size;
+		data = (char*)malloc(size);
+		if (data != NULL && !(ReadFile(f, data, (DWORD)size, &got, NULL) && got == (DWORD)size)) {
+			free(data);
+			data = NULL;
+		}
+	}
+	CloseHandle(f);
+	if (data == NULL)
+		return;
+	bool sent = n02_replays_upload_state(g_session_id, hd.frame, data, size);
+	free(data);
+	if (!sent) {
+		kaillera_core_debug("Reconectar: falha ao enviar o ponto salvo deste PC - %s pode usar o avanco rapido.", host);
+		return;
+	}
+	kaillera_retryconnect_send_control(RC_ACTION_STATE_READY, hd.frame);
+	// The server doesn't send it back to us: this PC loads it the same way.
+	g_pending_action = RC_ACTION_STATE_READY;
+	g_pending_frame = hd.frame;
+	int at = hd.frame / 60;
+	kaillera_core_debug("Reconectar: o PC de %s nao tinha o ponto salvo - este PC mandou o dele (aos %d:%02d do replay).",
+		host, at / 60, at % 60);
 }
 
 bool kaillera_retryconnect_active() {
@@ -98,10 +496,15 @@ static void CancelReconnect() {
 
 static void ResetSession() {
 	g_active = false;
+	g_host_nick[0] = 0;
+	g_resume_frame = -1;
+	g_resume_path[0] = 0;
+	g_resume_taken = false;
 	g_reader.close();
 	g_last_frame_len = 0;
 	g_pending_action = 0;
 	g_total_frames = -1;
+	g_pending_announce_deadline = 0;
 }
 
 bool kaillera_retryconnect_host_select(const char* session_id, const char* when) {
@@ -122,14 +525,19 @@ bool kaillera_retryconnect_host_select(const char* session_id, const char* when)
 
 	strncpy(g_session_id, session_id, sizeof(g_session_id) - 1);
 	g_session_id[sizeof(g_session_id) - 1] = 0;
+	g_host_nick[0] = 0;
 	g_active = true;
 	g_last_frame_len = 0;
 	g_pending_action = 0;
 	g_total_frames = g_reader.count_total_frames();
+	FindResumePoint();
 	AnnounceReconnect(session_id);
 
 	unsigned short len = (unsigned short)strlen(session_id);
 	kaillera_retryconnect_send_select(session_id, len);
+	// No saved point here: maybe another player's PC has one (SupplyResumePoint()).
+	if (g_resume_frame <= 0)
+		kaillera_retryconnect_send_control(RC_ACTION_NEED_POINT, 0);
 
 	// The one line everyone in the room sees about this - see the
 	// g_pending_announce comment above. Deferred a few seconds (see
@@ -178,10 +586,13 @@ void kaillera_retryconnect_select_callback(char* fromUser, char* session_id) {
 
 	strncpy(g_session_id, session_id, sizeof(g_session_id) - 1);
 	g_session_id[sizeof(g_session_id) - 1] = 0;
+	strncpy(g_host_nick, fromUser ? fromUser : "", sizeof(g_host_nick) - 1);
+	g_host_nick[sizeof(g_host_nick) - 1] = 0;
 	g_active = true;
 	g_last_frame_len = 0;
 	g_pending_action = 0;
 	g_total_frames = g_reader.count_total_frames();
+	FindResumePoint(); // in case the host's PC has none (RC_ACTION_NEED_POINT)
 	AnnounceReconnect(session_id);
 
 	// No local debug/announce line here - the host's own deferred
@@ -217,7 +628,16 @@ void kaillera_retryconnect_notify_local_control(int action, int frame_index) {
 }
 
 void kaillera_retryconnect_control_callback(char* fromUser, int action, int frame_index) {
-	(void)fromUser;
+	if (action == RC_ACTION_NEED_POINT) {
+		SupplyResumePoint(fromUser); // DLL-only: RetroArch never sees it
+		return;
+	}
+	if (action == RC_ACTION_STATE_READY && kaillera_retryconnect_can_control()) {
+		// Only a player's PC sends the host one: its saved point (SupplyResumePoint()).
+		int at = frame_index / 60;
+		kaillera_core_debug("Reconectar: ponto salvo recebido do PC de %s (aos %d:%02d do replay).",
+			fromUser, at / 60, at % 60);
+	}
 	// Delivered to RetroArch via kaillera_retryconnect_poll() - see there.
 	g_pending_action = action;
 	g_pending_frame = frame_index;
@@ -245,15 +665,31 @@ bool kaillera_retryconnect_poll(int* out_action, int* out_frame_index) {
 	return true;
 }
 
+bool kaillera_retryconnect_host_dropped(const char* nick) {
+	if (!g_active || kaillera_retryconnect_can_control() || g_host_nick[0] == 0 || nick == NULL)
+		return false;
+	return strcmp(nick, g_host_nick) == 0;
+}
+
 void kaillera_retryconnect_nak_callback(char* fromUser) {
 	kaillera_error_callback("retry-connect: %s nao conseguiu retomar a partir do replay escolhido.", fromUser);
 	CancelReconnect();
 	ResetSession();
 }
 
-void kaillera_retryconnect_game_ended() {
+void kaillera_retryconnect_game_ended(bool reset) {
 	// Still serving the replay = the host never released the controls.
 	CancelReconnect();
+	// The attempt is over either way. A session left active (an attempt that
+	// never went live) kept kailleraIsPlaybackMode() on and made the next
+	// game of this Kaillera session - even a normal one - play this replay
+	// instead of the players' input (TIERES x JeffersonCoimbra, 2026-11-30:
+	// three Reconectar attempts in a row). Only from the game's own thread
+	// (kailleraEndGame()): kailleraShutdown() runs on Kaillera's, while the
+	// game may still be reading the replay - and the DLL is unloaded right
+	// after it anyway.
+	if (reset)
+		ResetSession();
 }
 
 int kaillera_retryconnect_modify_play_values(void* values, int size) {

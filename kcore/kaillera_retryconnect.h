@@ -143,11 +143,46 @@ int kaillera_retryconnect_multitap();
 // The resumed match reuses them read-only - its saves aren't sent back.
 bool kaillera_retryconnect_mconline(char sha[2][65]);
 
+// Resume points ("ponto salvo" - see kaillera_retryconnect.cpp). Every live
+// game tracks its input: kaillera_resume_game_start() when it starts,
+// kaillera_resume_track() with each kailleraModifyPlayValues() result (the
+// same bytes the Stream ao vivo records), kaillera_resume_game_end() when it
+// ends. RetroArch takes kaillera_resume_mark() (input frames so far) right
+// after serializing a restore point and, when the game ends (the player
+// leaves), hands the newest one every PC confirmed to kaillera_resume_save()
+// with that mark - saved under records\reconectar, with the mark and the
+// input hash at it. Every PC saves its own: in a Reconectar the host's is
+// used, or, if its PC has none (it lost power...), another player's PC sends
+// its own (RC_ACTION_NEED_POINT).
+void kaillera_resume_game_start(const char* game);
+void kaillera_resume_game_end();
+void kaillera_resume_track(const void* values, int len);
+int kaillera_resume_mark();
+bool kaillera_resume_save(int frame, const void* state, int state_size, const void* image, int image_size);
+// kaillera_resume_save() writes from a thread of its own: waits for it
+// (kailleraShutdown(), before the DLL is unloaded).
+void kaillera_resume_wait();
+
+// Host, once, early in a Reconectar replay: the saved point that matches the
+// chosen replay (found when it was opened), state + picture bytes into buf -
+// returns the byte count and its frame (-1: none, already taken, or a state
+// that isn't `state_size` bytes, this core's). The caller loads it, seeks to
+// the frame and hands it to everyone like a pause.
+int kaillera_retryconnect_take_resume_point(void* buf, int cap, int state_size, int* out_frame);
+
+// A player dropped (GAMRDROP, kaillera_core.cpp): true when, on a peer, it was
+// the host while the replay was still being served - nobody is left to steer
+// it or go live, so the caller ends this player's game too (TIERES test,
+// 2026-11-30: the peer stayed paused on the replay after the host's Drop).
+bool kaillera_retryconnect_host_dropped(const char* nick);
+
 // The game ended (kailleraEndGame()/kailleraShutdown()): the resumed match
 // stops sending "resume" to WE Camp, and an attempt that never went live
 // (the host didn't release the controls) is cancelled there - the match goes
-// back to being the interrupted one (common/n02_live.h).
-void kaillera_retryconnect_game_ended();
+// back to being the interrupted one (common/n02_live.h). With `reset` (the
+// game's own thread, kailleraEndGame()) the session is closed too, so the
+// next game of this Kaillera session doesn't start as a replay.
+void kaillera_retryconnect_game_ended(bool reset);
 
 // Current position in the replay - for a caller-side progress bar and to
 // compute rewind targets relative to "right now". -1 if no session active.

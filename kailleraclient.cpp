@@ -11,6 +11,7 @@
 #include "p2p_ui.h"
 #include "kaillera_ui.h"
 #include "kcore/kaillera_retryconnect.h"
+#include "kcore/k_instruction.h" // RC_ACTION_*
 #include "player.h"
 #include "common/krec_reader.h"
 
@@ -423,6 +424,10 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 	strncpy(GameName, (game != NULL) ? game : "", sizeof(GameName) - 1);
 	GameName[sizeof(GameName) - 1] = 0;
 
+	// Reconectar's saved points: this game's input from its first frame, the
+	// same records the stream below starts with.
+	kaillera_resume_game_start(GameName);
+
 	// The live game's memory card slots, before anything below asks
 	// (CurrentGameMcSlots()). P2P works them out now - the chat that came in
 	// with the other end's "Ready" was delivered after it (p2p_core).
@@ -754,7 +759,10 @@ extern "C" {
 	void KAILLERA_DLLEXP kailleraShutdown(){
 		// Placar ao vivo: the match being played (no final yet) is interrupted.
 		n02_live_left();
-		kaillera_retryconnect_game_ended();
+		kaillera_retryconnect_game_ended(false);
+		// A saved point still being written: its thread runs this DLL's code,
+		// which goes away right after this returns.
+		kaillera_resume_wait();
 		// Kaillera closed during a match (its window shut, so the game never
 		// ended through kailleraEndGame): stop watching the cards and send
 		// what they have now, instead of a watcher running on forever.
@@ -908,6 +916,7 @@ extern "C" {
 				RecordingBuffer.write();
 			}
 			n02_stream_push_frame(values, siz);
+			kaillera_resume_track(values, siz); // the same record, for Reconectar's saved points
 			return siz;
 
 #else
@@ -932,7 +941,8 @@ extern "C" {
 		n02_live_left();
 		// Reconectar: the resumed match is over - or, if the host never
 		// released the controls, the attempt is cancelled on WE Camp.
-		kaillera_retryconnect_game_ended();
+		kaillera_retryconnect_game_ended(true);
+		kaillera_resume_game_end();
 #ifdef KAILLERA
 #ifdef RECORDER
 		close_recording();
@@ -1638,8 +1648,31 @@ extern "C" {
 	   *outAction/*outFrameIndex exactly once per remote action received; 0
 	   when there's nothing new. */
 	int KAILLERA_DLLEXP kailleraRetryConnectPoll(int* outAction, int* outFrameIndex){
+		// Whether this game's end already got its RESUME (see below).
+		static bool end_resume_sent = false;
 		kaillera_retryconnect_pump();
-		return kaillera_retryconnect_poll(outAction, outFrameIndex) ? 1 : 0;
+		if (kaillera_retryconnect_poll(outAction, outFrameIndex))
+			return 1;
+		if (KSSDFA.state == 2) {
+			end_resume_sent = false;
+			return 0;
+		}
+		// The game is over (Drop, Leave, the room closed): RetroArch only
+		// notices in its next kailleraModifyPlayValues(), which it doesn't
+		// call while paused - so a Reconectar player paused waiting for the
+		// host stayed paused for good, the room already gone (2026-11-30).
+		// RESUME brings it back to a frame, whose kailleraModifyPlayValues()
+		// returns -1 and ends the game the usual way. RetroArch polls this
+		// during a game only; running, the RESUME changes nothing.
+		// ONCE per game: RetroArch drains this in a loop until it returns 0
+		// (while (poll) dispatch) - answering every call froze it on the
+		// spot, on both PCs (v3 test, 2026-11-30).
+		if (end_resume_sent)
+			return 0;
+		end_resume_sent = true;
+		if (outAction) *outAction = RC_ACTION_RESUME;
+		if (outFrameIndex) *outFrameIndex = 0;
+		return 1;
 	}
 
 	/* True for every client (host or peer) while a retry-connect session is
@@ -1683,6 +1716,23 @@ extern "C" {
 	}
 	int KAILLERA_DLLEXP kailleraRetryConnectGetTotalFrames(){
 		return kaillera_retryconnect_get_total_frames();
+	}
+
+	/* Reconectar's saved points (kcore/kaillera_retryconnect.h). Mark: the
+	   input frames of this game so far - taken right after RetroArch
+	   serializes a restore point. Save: that point, once every PC confirmed
+	   it (state, then the picture + trailer; returns 1 if written). */
+	int KAILLERA_DLLEXP kailleraResumePointMark(){
+		return kaillera_resume_mark();
+	}
+	int KAILLERA_DLLEXP kailleraResumePointSave(int frame, const void* state, int stateSize, const void* image, int imageSize){
+		return kaillera_resume_save(frame, state, stateSize, image, imageSize) ? 1 : 0;
+	}
+	/* Host, early in a Reconectar replay: the saved point matching the chosen
+	   replay, into buf (state + picture), and its frame - or -1 (also when
+	   its state isn't stateSize bytes, this core's). Once. */
+	int KAILLERA_DLLEXP kailleraRetryConnectTakeResumePoint(void* buf, int cap, int stateSize, int* outFrame){
+		return kaillera_retryconnect_take_resume_point(buf, cap, stateSize, outFrame);
 	}
 	void KAILLERA_DLLEXP kailleraRetryConnectSeekLocal(int frame_index){
 		kaillera_retryconnect_seek_local(frame_index);
