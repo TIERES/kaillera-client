@@ -432,6 +432,7 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 	else if (get_active_mode_index() == 0)
 		p2p_GetGameMcSlots(g_game_mc_slots);
 	PrepareAccountNotice(numplayers);
+	n02_live_clear_notice();
 
 	const int noMemcard = CurrentGameNoMemcard();
 	const char* memcardMarker = noMemcard ? N02_MEMCARD_MARKER_ON : N02_MEMCARD_MARKER_OFF;
@@ -888,6 +889,12 @@ extern "C" {
 						infos_copy.chatReceivedCallback((char*)"WE Camp", (char*)N02_FINISH_NOTICE);
 				}
 			}
+			// WE Camp's notices (its answer to a state - n02_live.h): what the
+			// match counts for, and the end that left the tie tied (what to play now).
+			char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
+			int noticeLines = n02_live_take_notice(notice);
+			for (int i = 0; i < noticeLines && infos_copy.chatReceivedCallback; i++)
+				infos_copy.chatReceivedCallback((char*)"WE Camp", notice[i]);
 #ifdef KAILLERA
 
 #ifdef RECORDER

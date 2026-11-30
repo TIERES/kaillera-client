@@ -143,8 +143,14 @@ bool n02_wecamp_voice_join(const char* players, char* status, int statusCap, cha
 // Placar ao vivo (n02_live.cpp): POSTs one ready form body (state, players,
 // reporter, room) to /api/live/match - only with our token (0 without login;
 // WE Camp shows a match only when all its players sent it logged in).
-// Returns the HTTP status (0 = no answer / not sent).
-int n02_wecamp_live_post(const char* body, int bodyLen);
+// Returns the HTTP status (0 = no answer / not sent). notice: the lines WE
+// Camp sends back to show the players (notice1, notice2... - the end of a
+// match that leaves a knockout tie tied: what to do now, by the
+// championship's rule), *noticeLines how many (0 = none).
+#define N02_LIVE_NOTICE_LINES 4
+#define N02_LIVE_NOTICE_LEN 128
+int n02_wecamp_live_post(const char* body, int bodyLen,
+	char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN], int* noticeLines);
 
 // Reconectar (n02_live.cpp): POSTs one ready form body (session, phase) to
 // /api/live/reconnect - only with our token. Returns the HTTP status (0 = no

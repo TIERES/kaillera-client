@@ -617,14 +617,27 @@ bool n02_wecamp_voice_join(const char* players, char* status, int statusCap, cha
 	return true;
 }
 
-int n02_wecamp_live_post(const char* body, int bodyLen) {
+int n02_wecamp_live_post(const char* body, int bodyLen,
+	char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN], int* noticeLines) {
+	*noticeLines = 0;
 	// Only with the account's token: WE Camp refuses the shared DLL key here
 	// (only simulations use it) and shows a match whose players all sent it.
 	if (!n02_wecamp_logged_in())
 		return 0;
-	char resp[256];
-	return AuthRequest(false, "POST", "/api/live/match", "Content-Type: application/x-www-form-urlencoded\r\n",
+	char resp[1024];
+	int status = AuthRequest(false, "POST", "/api/live/match", "Content-Type: application/x-www-form-urlencoded\r\n",
 		body, bodyLen, resp, sizeof(resp), NULL);
+	if (status != 200)
+		return status;
+	for (int i = 0; i < N02_LIVE_NOTICE_LINES; i++) {
+		char key[16];
+		_snprintf(key, sizeof(key), "notice%d", i + 1);
+		key[sizeof(key) - 1] = 0;
+		if (!KvGet(resp, key, notice[*noticeLines], N02_LIVE_NOTICE_LEN) || !notice[*noticeLines][0])
+			break;
+		(*noticeLines)++;
+	}
+	return status;
 }
 
 int n02_wecamp_live_reconnect_post(const char* body, int bodyLen) {

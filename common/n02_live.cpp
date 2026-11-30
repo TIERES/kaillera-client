@@ -19,6 +19,11 @@ static char* g_last;
 // Reconectar: the replay being resumed (session id, "" = none) - sent with
 // every state as "resume" (n02_live_set_resume()).
 static char g_resume[64];
+// The notice WE Camp sent back with the match's end (n02_live_take_notice()),
+// waiting for the emulator's thread to show it.
+static char g_notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
+static int g_notice_lines;
+static volatile LONG g_notice_pending;
 static void Kick();
 
 static struct LiveInit {
@@ -64,7 +69,16 @@ static DWORD WINAPI LiveThread(LPVOID) {
 		if (body == NULL)
 			continue;
 		for (int attempt = 0; attempt < (final ? N02_LIVE_FINAL_TRIES : 1); attempt++) {
-			int status = n02_wecamp_live_post(body, (int)strlen(body));
+			char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
+			int lines = 0;
+			int status = n02_wecamp_live_post(body, (int)strlen(body), notice, &lines);
+			if (status == 200 && lines > 0) {
+				EnterCriticalSection(&g_lock);
+				memcpy(g_notice, notice, sizeof(g_notice));
+				g_notice_lines = lines;
+				LeaveCriticalSection(&g_lock);
+				InterlockedExchange(&g_notice_pending, 1);
+			}
 			if (status == 200 || (status >= 400 && status < 500) || !n02_wecamp_logged_in())
 				break; // sent, refused for good (bad state, login refused) or logged out
 			Sleep(3000);
@@ -135,6 +149,20 @@ void n02_live_left() {
 		return;
 	}
 	Kick();
+}
+
+int n02_live_take_notice(char out[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN]) {
+	if (!g_notice_pending)
+		return 0;
+	EnterCriticalSection(&g_lock);
+	int lines = InterlockedExchange(&g_notice_pending, 0) ? g_notice_lines : 0;
+	memcpy(out, g_notice, sizeof(g_notice));
+	LeaveCriticalSection(&g_lock);
+	return lines;
+}
+
+void n02_live_clear_notice() {
+	InterlockedExchange(&g_notice_pending, 0);
 }
 
 void n02_live_set_resume(const char* sessionId) {
