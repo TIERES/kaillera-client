@@ -191,6 +191,10 @@ INJURY_RECORDS = 10      # da lista de contundidos do WE2002: os que ele limpa a
 PLAYER_IDS = 22          # m["player_ids"]: IDs por lado
 PK_MAX = 30              # cobranças guardadas por lado na disputa de pênaltis
 CARD_YELLOW, CARD_SECOND, CARD_RED = 1, 2, 4
+# Não é cartão: a cruz vermelha (o jogador sai de campo) liga este bit no byte de
+# cartão do contundido; a amarela não mexe nele (KSYNC_CARD_HURT_OUT do fork, visto
+# no Euro vs Copa America 2004 em 03/12/2026).
+CARD_HURT_OUT = 0x10
 CARD_KINDS = ("y", "y2", "r")
 
 
@@ -491,6 +495,7 @@ class MatchWatch:
         self.et_goals, self.gg_clock, self.decided, self.so_since = sum(self.prev_score), 0, False, 0
         self.card_bits = [[0] * 32, [0] * 32]  # por índice do elenco: os cartões já listados
         self.cards, self.injuries = [[], []], [[], []]
+        self.injury_idx = [[], []]  # o índice no elenco de cada contusão (a cruz pode virar vermelha)
         self.injury_seen = 0
         # Pontapé inicial: os cartões e contusões que o jogo ainda tem (partida reiniciada)
         # são de antes dele - só a partida em que se entrou no meio os lista.
@@ -519,7 +524,8 @@ class MatchWatch:
         for side in (0, 1) if m["cards"] else ():
             team = self.team_of(m, st, side)
             for i in range(min(m["roster_len"], 32)):
-                v = ram[m["cards"][side] + i]
+                # (o bit da cruz vermelha não é cartão)
+                v = ram[m["cards"][side] + i] & (~CARD_HURT_OUT & 0xFF if m["injuries"] else 0xFF)
                 want = (CARD_YELLOW if v & 3 else 0) | (v & CARD_SECOND) | (v & CARD_RED)
                 add = want & ~self.card_bits[side][i]
                 if not add or v > 7:  # outros bits: não são os cartões (fora de uma partida)
@@ -537,8 +543,8 @@ class MatchWatch:
     def injury_events(self, ram, m, st, minute, quiet=False):
         """Os contundidos: a lista só cresce na partida (cada registro fica até o fim; o
         jogo a limpa ao carregar a partida e depois do fim). O registro é {ID do jogador
-        (2 bytes), 0, 0} na cruz amarela - a vermelha (o jogador sai de campo) ainda
-        não foi vista: todas vão como cruz amarela por ora."""
+        (2 bytes), 0, 0} nas duas cruzes; a vermelha (o jogador sai de campo) é o bit
+        CARD_HURT_OUT no byte de cartão do jogador - relido a cada amostra, como no fork."""
         if not m["injuries"]:
             return
         teams = [t["id"] for t in st["teams"]] if st else []
@@ -553,8 +559,14 @@ class MatchWatch:
                 if len(self.injuries[side]) < EVENTS:
                     self.injuries[side].append([player_name(ram, m, self.team_of(m, st, side), side, idx),
                                                 minute, "y"])
+                    self.injury_idx[side].append(idx)
             i += 1
         self.injury_seen = i
+        for side in (0, 1) if m["cards"] else ():
+            for ev, idx in zip(self.injuries[side], self.injury_idx[side]):
+                b = ram[m["cards"][side] + idx] if idx < m["roster_len"] else 0
+                if ev[2] == "y" and b & CARD_HURT_OUT and b <= (CARD_HURT_OUT | 7):
+                    ev[2] = "r"
 
     def _message(self, serial, frame, st, final):
         shootout = st["phase"] == 4
