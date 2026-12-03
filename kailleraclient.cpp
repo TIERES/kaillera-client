@@ -427,6 +427,7 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 	// Reconectar's saved points: this game's input from its first frame, the
 	// same records the stream below starts with.
 	kaillera_resume_game_start(GameName);
+	kaillera_retryconnect_game_start(numplayers);
 
 	// The live game's memory card slots, before anything below asks
 	// (CurrentGameMcSlots()). P2P works them out now - the chat that came in
@@ -1705,6 +1706,18 @@ extern "C" {
 	   ready to hand to core_unserialize(), or -1 on any failure. */
 	int KAILLERA_DLLEXP kailleraRetryConnectDownloadState(void* outBuffer, int bufferCap, int* outFrameIndex){
 		return kaillera_retryconnect_download_state(outBuffer, bufferCap, outFrameIndex);
+	}
+
+	/* A Reconectar that opens at the match's saved point goes live by itself
+	   (kcore/kaillera_retryconnect.h). A player's PC calls StateLoaded once
+	   it loaded the state kailleraRetryConnectDownloadState() gave it (that
+	   frame); the host, paused on that state, starts the go-live countdown
+	   once AllLoaded(frame) is 1. */
+	void KAILLERA_DLLEXP kailleraRetryConnectStateLoaded(int frame_index){
+		kaillera_retryconnect_state_loaded(frame_index);
+	}
+	int KAILLERA_DLLEXP kailleraRetryConnectAllLoaded(int frame_index){
+		return kaillera_retryconnect_all_loaded(frame_index) ? 1 : 0;
 	}
 
 	/* Host-only local rewind support (toolbar "Rebobinar" button) - see

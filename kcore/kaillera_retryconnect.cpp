@@ -36,6 +36,34 @@ static int g_last_frame_len = 0;
 static int g_pending_action = 0;
 static int g_pending_frame = 0;
 
+// Host: the newest state each other player's PC said it loaded
+// (RC_ACTION_STATE_LOADED), by nick - see kaillera_retryconnect_all_loaded().
+#define RC_LOADED_MAX 8
+struct RcLoaded {
+	char nick[32];
+	int frame;
+};
+static RcLoaded g_loaded[RC_LOADED_MAX];
+static int g_loaded_count = 0;
+static int g_numplayers = 0; // this game's, from kaillera_retryconnect_game_start()
+
+static void LoadedRecord(const char* nick, int frame) {
+	if (nick == NULL)
+		nick = "";
+	for (int i = 0; i < g_loaded_count; i++) {
+		if (strcmp(g_loaded[i].nick, nick) == 0) {
+			g_loaded[i].frame = frame;
+			return;
+		}
+	}
+	if (g_loaded_count == RC_LOADED_MAX)
+		return;
+	strncpy(g_loaded[g_loaded_count].nick, nick, sizeof(g_loaded[0].nick) - 1);
+	g_loaded[g_loaded_count].nick[sizeof(g_loaded[0].nick) - 1] = 0;
+	g_loaded[g_loaded_count].frame = frame;
+	g_loaded_count++;
+}
+
 // Deferred "CONTINUANDO PARTIDA: ..." announcement (see
 // kaillera_retryconnect_host_select() below) - delayed rather than sent
 // immediately so it doesn't get buried under the room-join/game-start
@@ -509,6 +537,7 @@ static void ResetSession() {
 	g_reader.close();
 	g_last_frame_len = 0;
 	g_pending_action = 0;
+	g_loaded_count = 0;
 	g_total_frames = -1;
 	g_pending_announce_deadline = 0;
 }
@@ -535,6 +564,7 @@ bool kaillera_retryconnect_host_select(const char* session_id, const char* when)
 	g_active = true;
 	g_last_frame_len = 0;
 	g_pending_action = 0;
+	g_loaded_count = 0;
 	g_total_frames = g_reader.count_total_frames();
 	FindResumePoint();
 	AnnounceReconnect(session_id);
@@ -597,6 +627,7 @@ void kaillera_retryconnect_select_callback(char* fromUser, char* session_id) {
 	g_active = true;
 	g_last_frame_len = 0;
 	g_pending_action = 0;
+	g_loaded_count = 0;
 	g_total_frames = g_reader.count_total_frames();
 	FindResumePoint(); // in case the host's PC has none (RC_ACTION_NEED_POINT)
 	AnnounceReconnect(session_id);
@@ -638,6 +669,12 @@ void kaillera_retryconnect_control_callback(char* fromUser, int action, int fram
 		SupplyResumePoint(fromUser); // DLL-only: RetroArch never sees it
 		return;
 	}
+	if (action == RC_ACTION_STATE_LOADED) {
+		// DLL-only too: the host asks kaillera_retryconnect_all_loaded().
+		if (kaillera_retryconnect_can_control())
+			LoadedRecord(fromUser, frame_index);
+		return;
+	}
 	if (action == RC_ACTION_STATE_READY && kaillera_retryconnect_can_control()) {
 		// Only a player's PC sends the host one: its saved point (SupplyResumePoint()).
 		int at = frame_index / 60;
@@ -669,6 +706,27 @@ bool kaillera_retryconnect_poll(int* out_action, int* out_frame_index) {
 	if (out_frame_index) *out_frame_index = g_pending_frame;
 	g_pending_action = 0;
 	return true;
+}
+
+void kaillera_retryconnect_game_start(int numplayers) {
+	g_numplayers = numplayers;
+}
+
+void kaillera_retryconnect_state_loaded(int frame_index) {
+	// The host counts the others; after the go-live nobody is waiting.
+	if (!g_active || kaillera_is_host())
+		return;
+	kaillera_retryconnect_send_control(RC_ACTION_STATE_LOADED, frame_index);
+}
+
+bool kaillera_retryconnect_all_loaded(int frame_index) {
+	if (!kaillera_retryconnect_can_control() || g_numplayers <= 0)
+		return false;
+	int loaded = 0;
+	for (int i = 0; i < g_loaded_count; i++)
+		if (g_loaded[i].frame == frame_index)
+			loaded++;
+	return loaded >= g_numplayers - 1;
 }
 
 bool kaillera_retryconnect_host_dropped(const char* nick) {

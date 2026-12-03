@@ -170,6 +170,19 @@ void kaillera_resume_wait();
 // the frame and hands it to everyone like a pause.
 int kaillera_retryconnect_take_resume_point(void* buf, int cap, int state_size, int* out_frame);
 
+// Going live by itself (Walter, 2026-12-03): when the replay opens at the
+// match's saved point, every PC loads that same state and nobody has to look
+// for the moment to resume - so there's no Enter, the countdown starts once
+// they all have it.
+// - kaillera_retryconnect_game_start(): the game's player count (_gameCallback).
+// - kaillera_retryconnect_state_loaded(): a player's PC (not the host) just
+//   loaded the state of frame_index - sends RC_ACTION_STATE_LOADED.
+// - kaillera_retryconnect_all_loaded(): host - every other player's PC said
+//   it loaded frame_index.
+void kaillera_retryconnect_game_start(int numplayers);
+void kaillera_retryconnect_state_loaded(int frame_index);
+bool kaillera_retryconnect_all_loaded(int frame_index);
+
 // A player dropped (GAMRDROP, kaillera_core.cpp): true when, on a peer, it was
 // the host while the replay was still being served - nobody is left to steer
 // it or go live, so the caller ends this player's game too (TIERES test,

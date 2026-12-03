@@ -87,6 +87,11 @@ enum INSTRUCTION{
                                  // kaillera_retryconnect.cpp) - a player whose PC saved one
                                  // uploads it and sends RC_ACTION_STATE_READY to everyone,
                                  // the host included. Never reaches RetroArch.
+#define RC_ACTION_STATE_LOADED 7 // a player's PC loaded the state of frame_index (after a
+                                 // STATE_READY). Only the host uses it: a Reconectar that opens
+                                 // at the match's saved point goes live by itself once every
+                                 // other PC has loaded it (kaillera_retryconnect_all_loaded()).
+                                 // Never reaches RetroArch.
 
 #pragma intrinsic(memcmp, memcpy, memset, strcat, strcmp, strcpy, strlen)
 
