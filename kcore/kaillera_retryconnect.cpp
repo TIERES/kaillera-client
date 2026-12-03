@@ -8,6 +8,7 @@
 #include "kaillera_core.h"
 #include "k_instruction.h"
 #include "../common/n02_replays.h"
+#include "../common/n02_pack.h"
 #include "../common/n02_live.h"
 #include "../common/krec_reader.h"
 #include "../kaillera_ui.h"
@@ -112,12 +113,16 @@ static void FormatReplayWhen(const char* when, char* out, size_t cap) {
 
 #define RESUME_DIR   "records\\reconectar"
 #define RESUME_MARKS 16    // restore points marked (RetroArch keeps 6 at a time)
-#define RESUME_KEEP  10    // newest games kept (one file each, ~4.5 MB)
+#define RESUME_KEEP  10    // newest games kept (one file each, ~1.5 MB packed)
 #define RESUME_RECORD_MAX 509 // n02_stream_push_frame()'s length cap
 
+// "KRP1": the header, then state + picture raw (~5 MB). "KRP2" (2026-12-03):
+// the same header, then state + picture packed (common/n02_pack.h, ~25-30%)
+// - and in a Reconectar that blob goes to WE Camp as it is. An older DLL
+// doesn't know KRP2 and skips the file, as with another game's point.
 #pragma pack(push, 1)
 struct ResumeHeader {
-	char magic[4];           // "KRP1"
+	char magic[4];           // "KRP1" or "KRP2"
 	int frame;               // input records consumed when it was taken
 	unsigned long long hash; // ResumeHash() of those records
 	int state_size;          // core_serialize() bytes...
@@ -242,6 +247,15 @@ static bool g_save_inline = false;
 
 static DWORD WINAPI ResumeSaveThread(LPVOID param) {
 	ResumeSaveJob* job = (ResumeSaveJob*)param;
+	// Packed here, off the game's thread (~0.5-1 s); raw (KRP1) if that fails.
+	int packedSize = 0;
+	char* packed = (char*)n02_pack(job->data, job->size, N02_PACK_LEVEL_DISK, &packedSize);
+	if (packed != NULL) {
+		free(job->data);
+		job->data = packed;
+		job->size = packedSize;
+		memcpy(job->hd.magic, "KRP2", 4);
+	}
 	CreateDirectoryA("records", 0);
 	CreateDirectoryA(RESUME_DIR, 0);
 	HANDLE f = CreateFileA(job->tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -377,7 +391,8 @@ static void FindResumePoint() {
 		BOOL rd = ReadFile(f, &hd, sizeof(hd), &got, NULL);
 		CloseHandle(f);
 		hd.game[sizeof(hd.game) - 1] = 0;
-		if (!rd || got != sizeof(hd) || memcmp(hd.magic, "KRP1", 4) != 0
+		if (!rd || got != sizeof(hd)
+				|| (memcmp(hd.magic, "KRP1", 4) != 0 && memcmp(hd.magic, "KRP2", 4) != 0)
 				|| hd.frame <= 0 || hd.frame >= g_total_frames || hd.state_size <= 0
 				|| strcmp(hd.game, g_reader.gameName) != 0)
 			continue;
@@ -422,27 +437,111 @@ static void FindResumePoint() {
 	}
 }
 
+#define RESUME_DATA_MAX (32 * 1024 * 1024) // state + picture, a sanity bound
+
+// A saved point's file: its header, and the state + picture as stored -
+// packed (n02_pack.h) in a KRP2 file, raw in a KRP1. malloc()'d; NULL if
+// unreadable or damaged.
+static char* ReadResumeFile(const char* path, ResumeHeader* hd, int* out_size) {
+	*out_size = 0;
+	HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return NULL;
+	DWORD got = 0;
+	char* data = NULL;
+	int size = 0;
+	bool packed = false;
+	if (ReadFile(f, hd, sizeof(*hd), &got, NULL) && got == sizeof(*hd)
+			&& hd->state_size > 0 && hd->image_size >= 0
+			&& (long long)hd->state_size + hd->image_size <= RESUME_DATA_MAX) {
+		if (memcmp(hd->magic, "KRP1", 4) == 0) {
+			size = hd->state_size + hd->image_size;
+		} else if (memcmp(hd->magic, "KRP2", 4) == 0) {
+			DWORD high = 0;
+			DWORD low = GetFileSize(f, &high);
+			if (low != INVALID_FILE_SIZE && high == 0 && low > sizeof(*hd) && low - sizeof(*hd) <= RESUME_DATA_MAX) {
+				size = (int)(low - sizeof(*hd));
+				packed = true;
+			}
+		}
+		if (size > 0 && (data = (char*)malloc(size)) != NULL
+				&& !(ReadFile(f, data, (DWORD)size, &got, NULL) && got == (DWORD)size)) {
+			free(data);
+			data = NULL;
+		}
+	}
+	CloseHandle(f);
+	if (data == NULL)
+		return NULL;
+	if (packed && !n02_pack_is_packed(data, size)) {
+		free(data);
+		return NULL;
+	}
+	*out_size = size;
+	return data;
+}
+
+// The saved point the host just loaded, as packed on disk: RetroArch hands
+// those very bytes to kaillera_retryconnect_upload_state() next, and they go
+// to WE Camp as stored instead of being packed again. One shot.
+static char* g_upload_packed = NULL;
+static int g_upload_packed_size = 0;
+static int g_upload_raw_size = 0;
+static unsigned long long g_upload_raw_hash = 0;
+
+static unsigned long long BytesHash(const void* data, int size) {
+	const unsigned char* p = (const unsigned char*)data;
+	unsigned long long h = 0xCBF29CE484222325ULL;
+	for (int i = 0; i < size; i++)
+		h = (h ^ p[i]) * 0x100000001B3ULL;
+	return h;
+}
+
+static void UploadCacheClear() {
+	free(g_upload_packed);
+	g_upload_packed = NULL;
+	g_upload_packed_size = 0;
+	g_upload_raw_size = 0;
+}
+
 int kaillera_retryconnect_take_resume_point(void* buf, int cap, int state_size, int* out_frame) {
 	if (!kaillera_retryconnect_can_control() || g_resume_frame <= 0 || g_resume_taken || buf == NULL)
 		return -1;
 	g_resume_taken = true; // one try per Reconectar
-	HANDLE f = CreateFileA(g_resume_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (f == INVALID_HANDLE_VALUE)
-		return -1;
 	ResumeHeader hd;
-	DWORD got = 0;
-	int size = -1;
-	// state_size: this core's - a point from another core version doesn't fit.
-	if (ReadFile(f, &hd, sizeof(hd), &got, NULL) && got == sizeof(hd)
-			&& hd.state_size > 0 && hd.state_size == state_size && hd.image_size >= 0
-			&& (long long)hd.state_size + hd.image_size <= cap) {
-		DWORD want = (DWORD)(hd.state_size + hd.image_size);
-		if (ReadFile(f, buf, want, &got, NULL) && got == want) {
-			size = (int)want;
-			if (out_frame) *out_frame = hd.frame;
+	int stored_size = 0;
+	char* stored = ReadResumeFile(g_resume_path, &hd, &stored_size);
+	if (stored == NULL)
+		return -1;
+	char* raw = stored;
+	int raw_size = stored_size;
+	bool packed = n02_pack_is_packed(stored, stored_size);
+	if (packed) {
+		raw = (char*)n02_unpack(stored, stored_size, hd.state_size + hd.image_size, &raw_size);
+		if (raw == NULL || raw_size != hd.state_size + hd.image_size) {
+			free(raw);
+			free(stored);
+			return -1;
 		}
 	}
-	CloseHandle(f);
+	int size = -1;
+	// state_size: this core's - a point from another core version doesn't fit.
+	if (hd.state_size == state_size && raw_size <= cap) {
+		memcpy(buf, raw, raw_size);
+		size = raw_size;
+		if (out_frame) *out_frame = hd.frame;
+		if (packed) {
+			UploadCacheClear();
+			g_upload_raw_hash = BytesHash(raw, raw_size);
+			g_upload_raw_size = raw_size;
+			g_upload_packed_size = stored_size;
+			g_upload_packed = stored;
+			stored = NULL;
+		}
+	}
+	if (raw != stored)
+		free(raw);
+	free(stored);
 	return size;
 }
 
@@ -455,23 +554,10 @@ static void SupplyResumePoint(const char* host) {
 	if (!g_active || kaillera_retryconnect_can_control() || g_resume_frame <= 0 || g_resume_taken)
 		return;
 	g_resume_taken = true;
-	HANDLE f = CreateFileA(g_resume_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (f == INVALID_HANDLE_VALUE)
-		return;
+	// As stored: a packed (KRP2) one goes up as it is, a raw one is packed on the way.
 	ResumeHeader hd;
-	DWORD got = 0;
-	char* data = NULL;
 	int size = 0;
-	if (ReadFile(f, &hd, sizeof(hd), &got, NULL) && got == sizeof(hd)
-			&& hd.state_size > 0 && hd.image_size >= 0) {
-		size = hd.state_size + hd.image_size;
-		data = (char*)malloc(size);
-		if (data != NULL && !(ReadFile(f, data, (DWORD)size, &got, NULL) && got == (DWORD)size)) {
-			free(data);
-			data = NULL;
-		}
-	}
-	CloseHandle(f);
+	char* data = ReadResumeFile(g_resume_path, &hd, &size);
 	if (data == NULL)
 		return;
 	bool sent = n02_replays_upload_state(g_session_id, hd.frame, data, size);
@@ -538,6 +624,7 @@ static void ResetSession() {
 	g_last_frame_len = 0;
 	g_pending_action = 0;
 	g_loaded_count = 0;
+	UploadCacheClear();
 	g_total_frames = -1;
 	g_pending_announce_deadline = 0;
 }
@@ -806,7 +893,15 @@ void kaillera_retryconnect_upload_state(const void* data, int size) {
 		return;
 
 	int frame_index = g_reader.frame_index();
-	if (n02_replays_upload_state(g_session_id, frame_index, data, size)) {
+	// The saved point just loaded: up as packed on disk (n02_replays_upload_state()
+	// packs anything else on the way).
+	if (g_upload_packed != NULL && size == g_upload_raw_size && BytesHash(data, size) == g_upload_raw_hash) {
+		data = g_upload_packed;
+		size = g_upload_packed_size;
+	}
+	bool sent = n02_replays_upload_state(g_session_id, frame_index, data, size);
+	UploadCacheClear(); // (data may have pointed at it)
+	if (sent) {
 		// Just a fresh snapshot for the peer to reload - does NOT end the
 		// replay-serving phase (see control_callback's GO_LIVE-only comment
 		// above). The host may call this again after another Pause/Resume
