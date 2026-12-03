@@ -1535,7 +1535,14 @@ extern "C" {
 		char sha[2][65];
 		if (kaillera_retryconnect_active()) {
 			kaillera_retryconnect_mconline(sha);
-			return McPrepareFromMarker(dir, sha);
+			int prepared = McPrepareFromMarker(dir, sha);
+			// The resumed match's own replay says the same, or its next
+			// Reconectar went with each PC's own card - not the same on both
+			// ("risco de DESYNC - diferente: memory card", TUTORIAL x TIERES,
+			// 2026-12-03).
+			if (prepared > 0)
+				McWriteMarker(sha[0], sha[1]);
+			return prepared;
 		}
 		if (get_active_mode_index() == 2 || player_is_watching()) {
 			player_get_mconline(sha);
