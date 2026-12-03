@@ -284,6 +284,31 @@ bool n02_replays_download(const char* sessionId, const char* destPath) {
 
 #define N02_STATE_ACCEPT "X-N02-State-Accept: lzma\r\n"
 
+// dataSize is capped well under what any real N64 core's retro_serialize()
+// produces - just a sanity bound so a corrupt caller can't wedge the socket
+// trying to send a bogus multi-GB body.
+#define N02_REPLAYS_STATE_MAX_BYTES (32 * 1024 * 1024)
+
+// A downloaded state's bytes (after the body's header), as the raw savestate:
+// unpacked if they came packed (a damaged one fails, like a cut download),
+// copied otherwise. malloc()'d, or NULL.
+static char* StateFromBody(const char* payload, int size, int* outSize) {
+	*outSize = 0;
+	if (n02_pack_is_packed(payload, size)) {
+		int rawSize = 0;
+		char* raw = (char*)n02_unpack(payload, size, N02_REPLAYS_STATE_MAX_BYTES, &rawSize);
+		if (raw != NULL)
+			*outSize = rawSize;
+		return raw;
+	}
+	char* state = (char*)malloc(size > 0 ? size : 1);
+	if (state != NULL) {
+		memcpy(state, payload, size);
+		*outSize = size;
+	}
+	return state;
+}
+
 static SOCKET ConnectAndPost(const char* host, int port, const char* path, const char* apiKey, int bodyLen, int timeoutMs) {
 	if (host == NULL || host[0] == 0 || port <= 0)
 		return INVALID_SOCKET;
@@ -339,10 +364,6 @@ static SOCKET ConnectAndPost(const char* host, int port, const char* path, const
 	return s;
 }
 
-// dataSize is capped well under what any real N64 core's retro_serialize()
-// produces - just a sanity bound so a corrupt caller can't wedge the socket
-// trying to send a bogus multi-GB body.
-#define N02_REPLAYS_STATE_MAX_BYTES (32 * 1024 * 1024)
 
 bool n02_replays_upload_state(const char* sessionId, int frameIndex, const void* data, int dataSize) {
 	if (data == NULL || dataSize <= 0 || dataSize > N02_REPLAYS_STATE_MAX_BYTES)
@@ -459,24 +480,10 @@ void* n02_replays_download_state(const char* sessionId, int* outFrameIndex, int*
 	memcpy(&frameIndex, buf, sizeof(frameIndex));
 	int stateSize = len - (int)sizeof(int);
 
-	char* state;
-	if (n02_pack_is_packed(buf + sizeof(int), stateSize)) {
-		// Packed (n02_pack.h): a damaged one fails here, like a cut download.
-		int rawSize = 0;
-		state = (char*)n02_unpack(buf + sizeof(int), stateSize, N02_REPLAYS_STATE_MAX_BYTES, &rawSize);
-		free(buf);
-		if (state == NULL)
-			return NULL;
-		stateSize = rawSize;
-	} else {
-		state = (char*)malloc(stateSize > 0 ? stateSize : 1);
-		if (state == NULL) {
-			free(buf);
-			return NULL;
-		}
-		memcpy(state, buf + sizeof(int), stateSize);
-		free(buf);
-	}
+	char* state = StateFromBody(buf + sizeof(int), stateSize, &stateSize);
+	free(buf);
+	if (state == NULL)
+		return NULL;
 
 	if (outFrameIndex) *outFrameIndex = frameIndex;
 	if (outSize) *outSize = stateSize;
@@ -544,13 +551,15 @@ void* n02_replays_download_checkpoint(const char* sessionId, int card, int* outF
 }
 
 // GET of a [frame_index:int32][byte_offset:int32][state] body (the state
-// a host uploaded) - the state, malloc'ed, or NULL.
+// a host uploaded) - the state, malloc'ed, or NULL. Packed like the
+// Reconectar's (see N02_STATE_ACCEPT above), unpacked here.
 static void* DownloadLiveStateAt(const char* path, int* outFrameIndex, int* outByteOffset, int* outSize) {
 	if (outFrameIndex) *outFrameIndex = 0;
 	if (outByteOffset) *outByteOffset = 0;
 	if (outSize) *outSize = 0;
 
-	SOCKET s = ConnectAndGet(N02_STREAM_DEFAULT_HOST, N02_STREAM_DEFAULT_PORT, path, N02_STREAM_DEFAULT_API_KEY, 5000);
+	SOCKET s = ConnectAndGetEx(N02_STREAM_DEFAULT_HOST, N02_STREAM_DEFAULT_PORT, path, N02_STREAM_DEFAULT_API_KEY,
+		N02_STATE_ACCEPT, 5000);
 	if (s == INVALID_SOCKET) return NULL;
 
 	char leftover[8192];
@@ -609,13 +618,10 @@ static void* DownloadLiveStateAt(const char* path, int* outFrameIndex, int* outB
 	memcpy(&byteOffset, buf + sizeof(int), sizeof(byteOffset));
 	int stateSize = len - 2 * (int)sizeof(int);
 
-	char* state = (char*)malloc(stateSize > 0 ? stateSize : 1);
-	if (state == NULL) {
-		free(buf);
-		return NULL;
-	}
-	memcpy(state, buf + 2 * sizeof(int), stateSize);
+	char* state = StateFromBody(buf + 2 * sizeof(int), stateSize, &stateSize);
 	free(buf);
+	if (state == NULL)
+		return NULL;
 
 	if (outFrameIndex) *outFrameIndex = frameIndex;
 	if (outByteOffset) *outByteOffset = byteOffset;

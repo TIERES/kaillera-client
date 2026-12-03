@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "k_socket.h"
 #include "nThread.h"
+#include "n02_pack.h" // states go up packed
 #include "../stats.h"
 
 #include <stdio.h>
@@ -701,6 +702,36 @@ static int g_checkpoint_card = 0;
 #define N02_STREAM_CHECKPOINT_RETRY_MS 5000
 #define N02_STREAM_CHECKPOINT_TIMEOUT_MS 60000
 
+// [frame_index][byte_offset][state] -> the same with the state packed
+// (n02_pack.h, ~5 MB -> ~1.7 MB): these go up from a player's home connection
+// in the middle of a live match, so a third of the upload competes with the
+// game for a third of the time (Walter, 2026-12-03). Done here, on the upload
+// thread - the game's thread only copied the state - at a lower priority, so
+// the ~0.2-1 s of compression doesn't take CPU from the emulator. Left as it
+// is if it doesn't shrink, or already packed (a retried checkpoint).
+static void PackStateBody(char** body, int* len) {
+	const int header = 8;
+	if (*len <= header || n02_pack_is_packed(*body + header, *len - header))
+		return;
+	HANDLE self = GetCurrentThread();
+	int priority = GetThreadPriority(self);
+	SetThreadPriority(self, THREAD_PRIORITY_BELOW_NORMAL);
+	int packedSize = 0;
+	void* packed = n02_pack(*body + header, *len - header, N02_PACK_LEVEL_SEND, &packedSize);
+	SetThreadPriority(self, priority);
+	if (packed == NULL)
+		return;
+	char* out = (char*)malloc(header + packedSize);
+	if (out != NULL) {
+		memcpy(out, *body, header);
+		memcpy(out + header, packed, packedSize);
+		free(*body);
+		*body = out;
+		*len = header + packedSize;
+	}
+	free(packed);
+}
+
 class StateThread : public nThread {
 public:
 	volatile bool running;
@@ -727,6 +758,7 @@ public:
 			}
 			LeaveCriticalSection(&g_stream_lock);
 			if (checkpoint != NULL) {
+				PackStateBody(&checkpoint, &checkpointLen);
 				char path[160];
 				_snprintf(path, sizeof(path), "/spectate/%s/checkpoint?card=%d", g_session_id, checkpointCard);
 				bool sent = HttpPostSimple(g_stream_host, g_stream_port, path, g_stream_api_key, checkpoint, checkpointLen, N02_STREAM_CHECKPOINT_TIMEOUT_MS);
@@ -757,6 +789,7 @@ public:
 			LeaveCriticalSection(&g_stream_lock);
 
 			if (upload != NULL) {
+				PackStateBody(&upload, &uploadLen);
 				char path[128];
 				_snprintf(path, sizeof(path), "/spectate/%s/state", g_session_id);
 				if (!HttpPostSimple(g_stream_host, g_stream_port, path, g_stream_api_key, upload, uploadLen, N02_STREAM_STATE_UPLOAD_TIMEOUT_MS))
