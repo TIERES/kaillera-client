@@ -528,6 +528,30 @@ void kaillera_ProcessGeneralInstruction(k_instruction * ki) {
 			case RETRYCON_NAK:
 				kaillera_retryconnect_nak_callback(ki->user);
 				break;
+			case RETRYCON_REQUEST:
+				{
+					// "session_id\0when"
+					char payload[160];
+					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(payload) - 1);
+					ki->load_bytes(payload, n);
+					payload[n] = 0;
+					const char* when = payload + strlen(payload) + 1;
+					if (when > payload + n)
+						when = payload + n; // no date/time sent
+					kaillera_retryconnect_request_callback(ki->user, payload, when);
+					break;
+				}
+			case RETRYCON_TRACK:
+				{
+					int frames = 0;
+					unsigned long long hash = 0;
+					if (payload_len >= sizeof(frames) + sizeof(hash)) {
+						ki->load_bytes(&frames, sizeof(frames));
+						ki->load_bytes(&hash, sizeof(hash));
+						kaillera_retryconnect_track_callback(ki->user, frames, hash);
+					}
+					break;
+				}
 			}
 			break;
 		}
@@ -704,6 +728,22 @@ void kaillera_retryconnect_send_control(int action, int frame_index) {
 }
 void kaillera_retryconnect_send_nak() {
 	RetryConnectSend(RETRYCON_NAK, NULL, 0);
+}
+void kaillera_retryconnect_send_request(const char* session_id, const char* when) {
+	char payload[160];
+	int a = min((int)strlen(session_id), 63); // session ids are short ("<pid>-<epoch>")
+	memcpy(payload, session_id, a);
+	payload[a] = 0;
+	int b = when ? min((int)strlen(when), (int)sizeof(payload) - a - 1) : 0;
+	if (b > 0)
+		memcpy(payload + a + 1, when, b);
+	RetryConnectSend(RETRYCON_REQUEST, payload, (unsigned short)(a + 1 + b));
+}
+void kaillera_retryconnect_send_track(int frames, unsigned long long hash) {
+	unsigned char payload[sizeof(int) + sizeof(unsigned long long)];
+	memcpy(payload, &frames, sizeof(frames));
+	memcpy(payload + sizeof(frames), &hash, sizeof(hash));
+	RetryConnectSend(RETRYCON_TRACK, payload, sizeof(payload));
 }
 
 // Non-blocking drain of any pending instructions - RETRYCON included, same

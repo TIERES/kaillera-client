@@ -67,6 +67,14 @@ enum INSTRUCTION{
 #define RETRYCON_SELECT  1  // payload: session_id, NOT NUL-terminated (length given by payload_len)
 #define RETRYCON_CONTROL 2  // payload: [action: 1 byte][frame_index: int32 LE] - see RC_ACTION_*
 #define RETRYCON_NAK     3  // payload: none - "can't resume" (download failed, no local recording, ...)
+#define RETRYCON_REQUEST 4  // payload: session_id, '\0', the replay's date/time - a player who isn't the
+                            // room's owner picked the replay (Walter, 2026-12-03): the owner starts it
+                            // exactly as if it had picked it (kaillera_retryconnect_host_select()) and
+                            // keeps the controls; everyone else ignores it. An older owner ignores it too.
+#define RETRYCON_TRACK   5  // payload: [frames: int32 LE][hash: uint64 LE] - the host's saved-point input
+                            // count and hash right before its GO_LIVE (= what its stream holds); the others
+                            // take them at the GO_LIVE, so their saved points match the resumed match's
+                            // replay too (see kaillera_retryconnect.cpp).
 
 // RETRYCON_CONTROL actions (the payload's leading byte):
 #define RC_ACTION_PAUSE     1  // host paused (RetroArch native pause) at frame_index - peers catch

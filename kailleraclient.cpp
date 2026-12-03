@@ -504,6 +504,8 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 		active_mod.ConfigureStream();
 		char ownerName[64];
 		active_mod.GetOwnerName(ownerName, sizeof(ownerName));
+		// A Reconectar's game says which replay it continues (WE Camp lists it for the next Reconectar).
+		n02_stream_set_resume_of(kaillera_retryconnect_active() ? kaillera_retryconnect_session_id() : NULL);
 		n02_stream_start_session(infos_copy.appName, GameName, player, numplayers, recording_player_names, ownerName);
 		// Same first record for spectators and the online replay.
 		n02_stream_push_chat(N02_MEMCARD_MARKER_NICK, memcardMarker);

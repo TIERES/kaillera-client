@@ -228,6 +228,30 @@ int kaillera_resume_mark() {
 	return g_track_frames;
 }
 
+// A Reconectar's own match, reconnected again: its replay is the host's
+// stream, which starts with the few replay frames the host ran before the
+// saved point loaded - and each other PC ran its own number of them (~40
+// against 3), so the very same state got another count and hash (2464 x 2403
+// frames, 2026-12-03) and only the host's saved point matched that replay.
+// Right before its GO_LIVE the host sends its count and hash
+// (RETRYCON_TRACK); the others take them at the GO_LIVE, and the live records
+// after it are the same on every PC.
+static bool g_track_adopt = false;
+static int g_track_adopt_frames = 0;
+static unsigned long long g_track_adopt_hash = 0;
+
+static void ResumeTrackAdopt() {
+	if (!g_track_adopt)
+		return;
+	g_track_adopt = false;
+	if (g_track_frames < 0)
+		return;
+	g_track_frames = g_track_adopt_frames;
+	g_track_hash = g_track_adopt_hash;
+	for (int i = 0; i < RESUME_MARKS; i++)
+		g_marks[i].frame = -1; // one taken before this counted the other way
+}
+
 // The file is written by a thread of its own: ~5 MB written on the game's
 // thread every ~10 s made the game stutter (Batocera, 2026-11-30). The
 // game's thread only copies it; one write at a time.
@@ -625,11 +649,31 @@ static void ResetSession() {
 	g_pending_action = 0;
 	g_loaded_count = 0;
 	UploadCacheClear();
+	g_track_adopt = false;
 	g_total_frames = -1;
 	g_pending_announce_deadline = 0;
 }
 
-bool kaillera_retryconnect_host_select(const char* session_id, const char* when) {
+// A session id another PC sent ("<pid>-<epoch>", see wg-camp's SESSION_ID_RE):
+// it becomes part of a path on this disk (DownloadReplay()), so nothing else.
+static bool SessionIdValid(const char* session_id) {
+	size_t n = session_id ? strlen(session_id) : 0;
+	if (n == 0 || n > 63)
+		return false;
+	for (size_t i = 0; i < n; i++) {
+		char c = session_id[i];
+		if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_'))
+			return false;
+	}
+	return true;
+}
+
+const char* kaillera_retryconnect_session_id() {
+	return g_session_id;
+}
+
+// chooser: the player who picked the replay (a RETRYCON_REQUEST), NULL for this PC.
+static bool HostSelect(const char* session_id, const char* when, const char* chooser) {
 	char dest_path[2000];
 	if (!DownloadReplay(session_id, dest_path, sizeof(dest_path))) {
 		kaillera_error_callback("retry-connect: falha ao baixar o replay escolhido do servidor.");
@@ -652,6 +696,7 @@ bool kaillera_retryconnect_host_select(const char* session_id, const char* when)
 	g_last_frame_len = 0;
 	g_pending_action = 0;
 	g_loaded_count = 0;
+	g_track_adopt = false;
 	g_total_frames = g_reader.count_total_frames();
 	FindResumePoint();
 	AnnounceReconnect(session_id);
@@ -671,8 +716,13 @@ bool kaillera_retryconnect_host_select(const char* session_id, const char* when)
 	// kailleraRetryConnectFrameTick()).
 	char host_name[32];
 	char when_fmt[24];
-	kaillera_get_username(host_name, sizeof(host_name));
-	FormatReplayWhen(when, when_fmt, sizeof(when_fmt));
+	if (chooser != NULL && chooser[0] != 0) {
+		strncpy(host_name, chooser, sizeof(host_name) - 1);
+		host_name[sizeof(host_name) - 1] = 0;
+	} else {
+		kaillera_get_username(host_name, sizeof(host_name));
+	}
+	FormatReplayWhen(when ? when : "", when_fmt, sizeof(when_fmt));
 	_snprintf(g_pending_announce, sizeof(g_pending_announce), "CONTINUANDO PARTIDA: Replay selecionado por %s: %s", host_name, when_fmt);
 	g_pending_announce[sizeof(g_pending_announce) - 1] = 0;
 	g_pending_announce_deadline = p2p_GetTime() + 5000;
@@ -688,8 +738,40 @@ bool kaillera_retryconnect_host_select(const char* session_id, const char* when)
 	return true;
 }
 
+bool kaillera_retryconnect_host_select(const char* session_id, const char* when) {
+	return HostSelect(session_id, when, NULL);
+}
+
+bool kaillera_retryconnect_request(const char* session_id, const char* when) {
+	if (kaillera_is_host())
+		return kaillera_retryconnect_host_select(session_id, when);
+	if (!SessionIdValid(session_id))
+		return false;
+	kaillera_retryconnect_send_request(session_id, when);
+	kaillera_core_debug("Reconectar: replay escolhido - o PC do dono da sala comeca a partida e fica com os controles "
+		"(sem ponto salvo, e ele quem acha o momento e aperta Enter). Se nada acontecer, o dono da sala esta numa versao "
+		"anterior e precisa escolher o replay.");
+	return true;
+}
+
+void kaillera_retryconnect_request_callback(char* fromUser, const char* session_id, const char* when) {
+	// Only the room's owner starts a game - and not over one already running or starting.
+	if (!kaillera_is_host() || g_active || kaillera_is_game_running() || !SessionIdValid(session_id))
+		return;
+	if (!HostSelect(session_id, when, fromUser)) {
+		char msg[160];
+		_snprintf(msg, sizeof(msg), "Reconectar: o replay que %s escolheu nao abriu no PC do dono da sala.", fromUser ? fromUser : "?");
+		msg[sizeof(msg) - 1] = 0;
+		kaillera_game_chat_send(msg);
+	}
+}
+
 void kaillera_retryconnect_select_callback(char* fromUser, char* session_id) {
 	char dest_path[2000];
+	if (!SessionIdValid(session_id)) {
+		kaillera_retryconnect_send_nak();
+		return;
+	}
 	if (!DownloadReplay(session_id, dest_path, sizeof(dest_path))) {
 		kaillera_error_callback("retry-connect: falha ao baixar o replay que %s escolheu (%s).", fromUser, session_id);
 		kaillera_retryconnect_send_nak();
@@ -715,6 +797,7 @@ void kaillera_retryconnect_select_callback(char* fromUser, char* session_id) {
 	g_last_frame_len = 0;
 	g_pending_action = 0;
 	g_loaded_count = 0;
+	g_track_adopt = false;
 	g_total_frames = g_reader.count_total_frames();
 	FindResumePoint(); // in case the host's PC has none (RC_ACTION_NEED_POINT)
 	AnnounceReconnect(session_id);
@@ -741,6 +824,9 @@ void kaillera_retryconnect_select_callback(char* fromUser, char* session_id) {
 void kaillera_retryconnect_notify_local_control(int action, int frame_index) {
 	if (!kaillera_retryconnect_can_control())
 		return;
+	// Its saved-point count first - see ResumeTrackAdopt().
+	if (action == RC_ACTION_GO_LIVE && g_track_frames >= 0)
+		kaillera_retryconnect_send_track(g_track_frames, g_track_hash);
 	kaillera_retryconnect_send_control(action, frame_index);
 	if (action == RC_ACTION_GO_LIVE) {
 		// Mirrors control_callback's GO_LIVE handling below - the host
@@ -781,9 +867,20 @@ void kaillera_retryconnect_control_callback(char* fromUser, int action, int fram
 		// right moment (see kailleraRetryConnectCaptureAndSendState(),
 		// retroarch-k3 repo) - only the host's actual commit (Enter, sent as
 		// a separate GO_LIVE) ends the replay-serving phase.
+		ResumeTrackAdopt(); // the host's count, sent right before (RETRYCON_TRACK)
 		g_active = false;
 		kaillera_retryconnect_reset_live_frameno();
 	}
+}
+
+void kaillera_retryconnect_track_callback(char* fromUser, int frames, unsigned long long hash) {
+	(void)fromUser;
+	// Only the host sends it, and only a player in the attempt takes it.
+	if (!g_active || kaillera_retryconnect_can_control() || frames < 0)
+		return;
+	g_track_adopt = true;
+	g_track_adopt_frames = frames;
+	g_track_adopt_hash = hash;
 }
 
 bool kaillera_retryconnect_poll(int* out_action, int* out_frame_index) {

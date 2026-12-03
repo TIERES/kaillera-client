@@ -38,6 +38,16 @@
 // only needs to avoid proceeding, not show its own).
 bool kaillera_retryconnect_host_select(const char* session_id, const char* when);
 
+// A player who isn't the room's owner picked the replay (any player may press
+// Reconectar - Walter, 2026-12-03): asks the owner (RETRYCON_REQUEST), whose
+// DLL then runs kaillera_retryconnect_host_select() as if it had picked it -
+// the owner keeps the controls (fast-forward/Enter when there's no saved
+// point), only the choice is the other player's. True if the request went out.
+bool kaillera_retryconnect_request(const char* session_id, const char* when);
+
+// The replay being resumed (its WE Camp session id) - "" when none.
+const char* kaillera_retryconnect_session_id();
+
 // True from a successful select (host or peer) until a RETRYCON_CONTROL
 // GO_LIVE or RETRYCON_NAK ends the attempt. Gates
 // kaillera_modify_play_values()'s retry-connect fast path, and also makes
