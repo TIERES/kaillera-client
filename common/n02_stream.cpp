@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "k_socket.h"
 #include "nThread.h"
+#include "n02_pack.h" // states go up packed
 #include "../stats.h"
 
 #include <stdio.h>
@@ -184,6 +185,12 @@ static bool g_session_active = false;   // a session has been started
 static bool g_session_ended = false;    // End() was called, final POST pending
 static char g_session_id[64] = { 0 };
 static char g_session_owner[64] = { 0 }; // hosting user's name - see X-Owner-Name below
+// A Reconectar's game: the session id of the replay it continues, sent as
+// X-Resume-Of on every batch (n02_stream_set_resume_of()). WE Camp lists such
+// a replay for Reconectar even under its 5-minute minimum - a resumed match
+// starts mid-game, so a short one is still a real match (Walter, 2026-12-03).
+static char g_session_resume_of[64] = { 0 };
+static char g_next_resume_of[64] = { 0 }; // for the next n02_stream_start_session()
 static unsigned int g_session_sequence = 0;
 static char g_session_header[400];      // KRC1-style header, sent with sequence 0
 
@@ -335,6 +342,12 @@ static int HttpPostBytes(const char* host, int port, const char* path, const cha
 	ownerHeader[0] = 0;
 	if (ownerName != NULL && ownerName[0] != 0)
 		_snprintf(ownerHeader, sizeof(ownerHeader), "X-Owner-Name: %s\r\n", ownerName);
+	// (this file's only POSTing thread, so it reads the session's global directly)
+	char resumeHeader[96];
+	resumeHeader[0] = 0;
+	if (g_session_resume_of[0] != 0)
+		_snprintf(resumeHeader, sizeof(resumeHeader), "X-Resume-Of: %s\r\n", g_session_resume_of);
+	resumeHeader[sizeof(resumeHeader) - 1] = 0;
 
 	char header[1024];
 	int headerLen = _snprintf(header, sizeof(header),
@@ -347,11 +360,13 @@ static int HttpPostBytes(const char* host, int port, const char* path, const cha
 		"%s"
 		"%s"
 		"%s"
+		"%s"
 		"Connection: close\r\n"
 		"\r\n",
 		path, host, bodyLen, sessionId, sequence,
 		sessionEnd ? "X-Session-End: true\r\n" : "",
 		ownerHeader,
+		resumeHeader,
 		apiKeyHeader);
 	if (headerLen < 0 || headerLen >= (int)sizeof(header)) {
 		closesocket(s);
@@ -701,6 +716,36 @@ static int g_checkpoint_card = 0;
 #define N02_STREAM_CHECKPOINT_RETRY_MS 5000
 #define N02_STREAM_CHECKPOINT_TIMEOUT_MS 60000
 
+// [frame_index][byte_offset][state] -> the same with the state packed
+// (n02_pack.h, ~5 MB -> ~1.7 MB): these go up from a player's home connection
+// in the middle of a live match, so a third of the upload competes with the
+// game for a third of the time (Walter, 2026-12-03). Done here, on the upload
+// thread - the game's thread only copied the state - at a lower priority, so
+// the ~0.2-1 s of compression doesn't take CPU from the emulator. Left as it
+// is if it doesn't shrink, or already packed (a retried checkpoint).
+static void PackStateBody(char** body, int* len) {
+	const int header = 8;
+	if (*len <= header || n02_pack_is_packed(*body + header, *len - header))
+		return;
+	HANDLE self = GetCurrentThread();
+	int priority = GetThreadPriority(self);
+	SetThreadPriority(self, THREAD_PRIORITY_BELOW_NORMAL);
+	int packedSize = 0;
+	void* packed = n02_pack(*body + header, *len - header, N02_PACK_LEVEL_SEND, &packedSize);
+	SetThreadPriority(self, priority);
+	if (packed == NULL)
+		return;
+	char* out = (char*)malloc(header + packedSize);
+	if (out != NULL) {
+		memcpy(out, *body, header);
+		memcpy(out + header, packed, packedSize);
+		free(*body);
+		*body = out;
+		*len = header + packedSize;
+	}
+	free(packed);
+}
+
 class StateThread : public nThread {
 public:
 	volatile bool running;
@@ -727,6 +772,7 @@ public:
 			}
 			LeaveCriticalSection(&g_stream_lock);
 			if (checkpoint != NULL) {
+				PackStateBody(&checkpoint, &checkpointLen);
 				char path[160];
 				_snprintf(path, sizeof(path), "/spectate/%s/checkpoint?card=%d", g_session_id, checkpointCard);
 				bool sent = HttpPostSimple(g_stream_host, g_stream_port, path, g_stream_api_key, checkpoint, checkpointLen, N02_STREAM_CHECKPOINT_TIMEOUT_MS);
@@ -757,6 +803,7 @@ public:
 			LeaveCriticalSection(&g_stream_lock);
 
 			if (upload != NULL) {
+				PackStateBody(&upload, &uploadLen);
 				char path[128];
 				_snprintf(path, sizeof(path), "/spectate/%s/state", g_session_id);
 				if (!HttpPostSimple(g_stream_host, g_stream_port, path, g_stream_api_key, upload, uploadLen, N02_STREAM_STATE_UPLOAD_TIMEOUT_MS))
@@ -812,6 +859,14 @@ static void StateThreadStop() {
 // Public API
 ///////////////////////////////////////////////////////////////////////////////
 
+void n02_stream_set_resume_of(const char* sessionId) {
+	g_next_resume_of[0] = 0;
+	if (sessionId != NULL) {
+		strncpy(g_next_resume_of, sessionId, sizeof(g_next_resume_of) - 1);
+		g_next_resume_of[sizeof(g_next_resume_of) - 1] = 0;
+	}
+}
+
 void n02_stream_start_session(const char* appName, const char* gameName, int playerno, int numplayers, char playerNames[4][32], const char* ownerName) {
 	if (g_stream_host[0] == 0) {
 		StatsAppendLine("stream: enabled but no endpoint host configured, not streaming");
@@ -843,6 +898,8 @@ void n02_stream_start_session(const char* appName, const char* gameName, int pla
 	g_session_id[sizeof(g_session_id) - 1] = 0;
 	strncpy(g_session_owner, (ownerName != NULL) ? ownerName : "", sizeof(g_session_owner) - 1);
 	g_session_owner[sizeof(g_session_owner) - 1] = 0;
+	strcpy(g_session_resume_of, g_next_resume_of); // this session's (one shot)
+	g_next_resume_of[0] = 0;
 	g_session_sequence = 0;
 	g_session_ended = false;
 	BuildSessionHeader(appName, gameName, playerno, numplayers, playerNames);

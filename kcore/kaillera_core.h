@@ -52,6 +52,8 @@ bool kaillera_is_game_running();
 void kaillera_retryconnect_send_select(const char* session_id, unsigned short session_id_len);
 void kaillera_retryconnect_send_control(int action, int frame_index);
 void kaillera_retryconnect_send_nak();
+void kaillera_retryconnect_send_request(const char* session_id, const char* when);
+void kaillera_retryconnect_send_track(int frames, unsigned long long hash);
 
 // fromUser is the sender's username (never our own - the server doesn't echo
 // notifications back to their sender, see RetryConnectAction.kt). session_id
@@ -60,6 +62,8 @@ void kaillera_retryconnect_send_nak();
 void kaillera_retryconnect_select_callback(char* fromUser, char* session_id);
 void kaillera_retryconnect_control_callback(char* fromUser, int action, int frame_index);
 void kaillera_retryconnect_nak_callback(char* fromUser);
+void kaillera_retryconnect_request_callback(char* fromUser, const char* session_id, const char* when);
+void kaillera_retryconnect_track_callback(char* fromUser, int frames, unsigned long long hash);
 
 // Non-blocking drain of pending instructions, RETRYCON included - no-op
 // (false, no socket work) when there's no retry-connect session active.

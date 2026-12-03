@@ -427,6 +427,7 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 	// Reconectar's saved points: this game's input from its first frame, the
 	// same records the stream below starts with.
 	kaillera_resume_game_start(GameName);
+	kaillera_retryconnect_game_start(numplayers);
 
 	// The live game's memory card slots, before anything below asks
 	// (CurrentGameMcSlots()). P2P works them out now - the chat that came in
@@ -503,6 +504,8 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 		active_mod.ConfigureStream();
 		char ownerName[64];
 		active_mod.GetOwnerName(ownerName, sizeof(ownerName));
+		// A Reconectar's game says which replay it continues (WE Camp lists it for the next Reconectar).
+		n02_stream_set_resume_of(kaillera_retryconnect_active() ? kaillera_retryconnect_session_id() : NULL);
 		n02_stream_start_session(infos_copy.appName, GameName, player, numplayers, recording_player_names, ownerName);
 		// Same first record for spectators and the online replay.
 		n02_stream_push_chat(N02_MEMCARD_MARKER_NICK, memcardMarker);
@@ -1532,7 +1535,14 @@ extern "C" {
 		char sha[2][65];
 		if (kaillera_retryconnect_active()) {
 			kaillera_retryconnect_mconline(sha);
-			return McPrepareFromMarker(dir, sha);
+			int prepared = McPrepareFromMarker(dir, sha);
+			// The resumed match's own replay says the same, or its next
+			// Reconectar went with each PC's own card - not the same on both
+			// ("risco de DESYNC - diferente: memory card", TUTORIAL x TIERES,
+			// 2026-12-03).
+			if (prepared > 0)
+				McWriteMarker(sha[0], sha[1]);
+			return prepared;
 		}
 		if (get_active_mode_index() == 2 || player_is_watching()) {
 			player_get_mconline(sha);
@@ -1705,6 +1715,18 @@ extern "C" {
 	   ready to hand to core_unserialize(), or -1 on any failure. */
 	int KAILLERA_DLLEXP kailleraRetryConnectDownloadState(void* outBuffer, int bufferCap, int* outFrameIndex){
 		return kaillera_retryconnect_download_state(outBuffer, bufferCap, outFrameIndex);
+	}
+
+	/* A Reconectar that opens at the match's saved point goes live by itself
+	   (kcore/kaillera_retryconnect.h). A player's PC calls StateLoaded once
+	   it loaded the state kailleraRetryConnectDownloadState() gave it (that
+	   frame); the host, paused on that state, starts the go-live countdown
+	   once AllLoaded(frame) is 1. */
+	void KAILLERA_DLLEXP kailleraRetryConnectStateLoaded(int frame_index){
+		kaillera_retryconnect_state_loaded(frame_index);
+	}
+	int KAILLERA_DLLEXP kailleraRetryConnectAllLoaded(int frame_index){
+		return kaillera_retryconnect_all_loaded(frame_index) ? 1 : 0;
 	}
 
 	/* Host-only local rewind support (toolbar "Rebobinar" button) - see

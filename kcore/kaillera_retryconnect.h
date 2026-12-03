@@ -38,6 +38,16 @@
 // only needs to avoid proceeding, not show its own).
 bool kaillera_retryconnect_host_select(const char* session_id, const char* when);
 
+// A player who isn't the room's owner picked the replay (any player may press
+// Reconectar - Walter, 2026-12-03): asks the owner (RETRYCON_REQUEST), whose
+// DLL then runs kaillera_retryconnect_host_select() as if it had picked it -
+// the owner keeps the controls (fast-forward/Enter when there's no saved
+// point), only the choice is the other player's. True if the request went out.
+bool kaillera_retryconnect_request(const char* session_id, const char* when);
+
+// The replay being resumed (its WE Camp session id) - "" when none.
+const char* kaillera_retryconnect_session_id();
+
 // True from a successful select (host or peer) until a RETRYCON_CONTROL
 // GO_LIVE or RETRYCON_NAK ends the attempt. Gates
 // kaillera_modify_play_values()'s retry-connect fast path, and also makes
@@ -169,6 +179,19 @@ void kaillera_resume_wait();
 // that isn't `state_size` bytes, this core's). The caller loads it, seeks to
 // the frame and hands it to everyone like a pause.
 int kaillera_retryconnect_take_resume_point(void* buf, int cap, int state_size, int* out_frame);
+
+// Going live by itself (Walter, 2026-12-03): when the replay opens at the
+// match's saved point, every PC loads that same state and nobody has to look
+// for the moment to resume - so there's no Enter, the countdown starts once
+// they all have it.
+// - kaillera_retryconnect_game_start(): the game's player count (_gameCallback).
+// - kaillera_retryconnect_state_loaded(): a player's PC (not the host) just
+//   loaded the state of frame_index - sends RC_ACTION_STATE_LOADED.
+// - kaillera_retryconnect_all_loaded(): host - every other player's PC said
+//   it loaded frame_index.
+void kaillera_retryconnect_game_start(int numplayers);
+void kaillera_retryconnect_state_loaded(int frame_index);
+bool kaillera_retryconnect_all_loaded(int frame_index);
 
 // A player dropped (GAMRDROP, kaillera_core.cpp): true when, on a peer, it was
 // the host while the replay was still being served - nobody is left to steer

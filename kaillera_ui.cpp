@@ -1407,11 +1407,11 @@ void kaillera_sdlgGameMode(bool toggle = false){
 	ShowWindow(kaillera_sdlg_BTN_LAGSTAT,SW_SHOW);
 	ShowWindow(kaillera_sdlg_BTN_OPTIONS,SW_SHOW);
 	ShowWindow(kaillera_sdlg_BTN_ADVERTISE,SW_SHOW);
-	// retry-connect: only the room's owner picks the replay to resume from
-	// (avoids each player accidentally choosing a different one - see the
-	// project's retry-connect design notes).
+	// retry-connect: any player picks the replay (Walter, 2026-12-03) - one
+	// who isn't the room's owner asks the owner's PC, which starts it and
+	// keeps the controls (kaillera_retryconnect_request()).
 	ShowWindow(kaillera_sdlg_BTN_RETRYCONNECT, SW_SHOW);
-	EnableWindow(kaillera_sdlg_BTN_RETRYCONNECT, hosting);
+	EnableWindow(kaillera_sdlg_BTN_RETRYCONNECT, TRUE);
 	ShowWindow(kaillera_sdlg_BTN_GCHAT,SW_SHOW);
 	ShowWindow(kaillera_sdlg_MINGUIUPDATE,SW_SHOW);
 	ShowWindow(kaillera_sdlg_TXT_MSG,SW_SHOW);
@@ -3147,7 +3147,8 @@ static void RetryConnect_TrySelectHighlighted(HWND hDlg) {
 	if (row < 0 || row >= g_retryconnect_filtered_count)
 		return;
 	N02ReplayEntry* e = &g_retryconnect_entries[g_retryconnect_filtered[row]];
-	if (kaillera_retryconnect_host_select(e->session_id, e->when))
+	// The room's owner starts it here; anyone else asks the owner's PC to.
+	if (kaillera_retryconnect_request(e->session_id, e->when))
 		EndDialog(hDlg, 1);
 	// On failure, kaillera_retryconnect_host_select() already raised an
 	// error via kaillera_error_callback - leave the dialog open so the host

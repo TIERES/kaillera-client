@@ -151,8 +151,17 @@ de um cartão/contusão é o da amostra, calculado como o jogo grava nos gols:
 `base + (span x tempo andado - 1) / duração do tempo`, com base 0/45 e span 45
 nos tempos normais, base 90/105 e span 15 na prorrogação (cujos tempos são
 um terço dos normais); nos acréscimos fica no último minuto (44, 89).
-A cruz vermelha (o jogador sai e não volta) ainda não foi vista: o fork manda
-toda contusão como cruz amarela.
+A cruz vermelha (o jogador sai e não volta) não está no registro da lista, que
+é `{ID, 0, 0}` nas duas cruzes: é o bit 0x10 no byte de cartão do contundido
+(`KSYNC_CARD_HURT_OUT` no fork, `CARD_HURT_OUT` aqui), ligado no mesmo frame
+em que o registro aparece; a cruz amarela não mexe nesse byte. Achado em
+2026-12-03 no Euro vs Copa America 2004: o Arellano (México, LOCAL índice 8)
+com cruz vermelha aos 79' no replay retomado 38152-1796282562 (harness a partir
+do ponto salvo, 58 janelas iguais às dos PCs), e as cruzes amarelas do
+C.Ronaldo e do Maniche no 7160-1794355922 (harness com o M. Card da partida no
+slot 2, 355/355 janelas) sem mudança no byte. Por isso a leitura dos cartões
+ignora esse bit: o jogador contundido e depois advertido perdia o cartão, que
+caía no "lixo" acima de 7.
 
 WE4 (2026-11-11): o mesmo desenho do WE 2002, achado no replay de teste do
 Walter (26432-1794408657, Portugal 0 x 0 França no Traducida .chd, com 13
