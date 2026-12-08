@@ -1293,6 +1293,27 @@ void kaillera_retryconnect_choose(int serial, int frame, bool timeline) {
 	ApplyChoice(frame, timeline, supplier);
 }
 
+bool kaillera_retryconnect_pick_waiting(char* chooser, int cap) {
+	AcquireSRWLockShared(&g_points_lock);
+	bool waiting = g_active && g_choice_state == RC_CHOICE_WAITING;
+	if (waiting && chooser != NULL && cap > 0) {
+		strncpy(chooser, g_chooser, cap - 1);
+		chooser[cap - 1] = 0;
+	}
+	ReleaseSRWLockShared(&g_points_lock);
+	return waiting;
+}
+
+void kaillera_retryconnect_abort_pick() {
+	char who[32];
+	if (!kaillera_retryconnect_pick_waiting(who, sizeof(who)))
+		return;
+	kaillera_retryconnect_send_nak();
+	kaillera_core_debug("Reconectar cancelado (%s ainda escolhia o ponto).", who);
+	CancelReconnect();
+	ResetSession();
+}
+
 void kaillera_retryconnect_choose_cancel(int serial) {
 	if (serial == 0 || kaillera_retryconnect_choosing_here() != serial)
 		return;
@@ -1608,8 +1629,10 @@ bool kaillera_retryconnect_host_dropped(const char* nick) {
 }
 
 void kaillera_retryconnect_nak_callback(char* fromUser) {
+	// While the point was being picked: the chooser gave up, or the room's
+	// owner started a new game instead (kaillera_retryconnect_abort_pick()).
 	AcquireSRWLockShared(&g_points_lock);
-	bool chooser_gave_up = g_choice_state == RC_CHOICE_WAITING && fromUser != NULL && strcmp(fromUser, g_chooser) == 0;
+	bool chooser_gave_up = g_choice_state == RC_CHOICE_WAITING && fromUser != NULL;
 	ReleaseSRWLockShared(&g_points_lock);
 	if (chooser_gave_up)
 		kaillera_core_debug("Reconectar cancelado por %s.", fromUser);

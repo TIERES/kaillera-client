@@ -4051,7 +4051,21 @@ LRESULT CALLBACK KailleraServerDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 				kaillera_game_drop();
 				break;
 			case BTN_START:
-				StartPressed(false);
+				{
+					// A player is picking the Reconectar's point: the game starts by
+					// itself on the pick - a Start now would be a new match.
+					char who[32];
+					if (kaillera_retryconnect_pick_waiting(who, sizeof(who))) {
+						char msg[300];
+						_snprintf(msg, sizeof(msg), "%s esta escolhendo o ponto do Reconectar - a partida comeca sozinha "
+							"quando o ponto for escolhido.\n\nComecar uma partida nova mesmo assim? (o Reconectar e cancelado)", who);
+						msg[sizeof(msg) - 1] = 0;
+						if (MessageBox(hDlg, msg, "Reconectar", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+							break;
+						kaillera_retryconnect_abort_pick();
+					}
+					StartPressed(false);
+				}
 				break;
 			case BTN_RETRYCONNECT:
 				RetryConnect_ShowSelectDialog(hDlg);

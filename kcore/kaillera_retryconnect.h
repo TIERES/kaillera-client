@@ -234,6 +234,11 @@ bool kaillera_retryconnect_list_from(const char* nick);
 void kaillera_retryconnect_choose(int serial, int frame, bool timeline);
 // This PC gave up picking: the Reconectar is cancelled on every PC.
 void kaillera_retryconnect_choose_cancel(int serial);
+// Some player (`chooser`) is picking the point now - the room's owner's
+// Start would make it a normal game.
+bool kaillera_retryconnect_pick_waiting(char* chooser, int cap);
+// The room's owner starts a new game instead: the pick is cancelled on every PC.
+void kaillera_retryconnect_abort_pick();
 // The pick made: "Reconectar por timeline" - RetroArch neither goes live by
 // itself nor hides the messages; the host steers (kailleraRetryConnectTimeline()).
 bool kaillera_retryconnect_timeline();
