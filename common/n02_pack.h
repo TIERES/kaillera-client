@@ -14,9 +14,11 @@
 #define N02_PACK_MAGIC "N02Z"
 #define N02_PACK_HEADER_SIZE (4 + 5 + 8)
 
-// Levels: the saved point is written on a thread of its own, so it takes the
-// smaller size; a state sent while the game waits takes the faster one.
-#define N02_PACK_LEVEL_DISK 5
+// Levels: the same fast one for both. Level 5 made a 5.4 MB state (state +
+// picture) 13% smaller than level 3, for 3.5x the time and ~70 MB more
+// memory each (0.84 s / 81 MB peak x 0.24 s / 23 MB, Ryzen 5800X) - and a
+// game's end saves 3 points (Walter, 2026-12-08: "consome muito recurso").
+#define N02_PACK_LEVEL_DISK 3
 #define N02_PACK_LEVEL_SEND 3
 
 // Whether data starts like a packed blob.

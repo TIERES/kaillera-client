@@ -37,6 +37,11 @@ static int g_last_frame_len = 0;
 static int g_pending_action = 0;
 static int g_pending_frame = 0;
 
+// The host's replay position while it plays (RC_ACTION_HOST_AT) - see
+// kaillera_retryconnect_host_at(). -1: none since its last pause/state.
+static volatile LONG g_host_at = -1;
+static volatile DWORD g_host_at_tick = 0;
+
 // Host: the newest state each other player's PC said it loaded
 // (RC_ACTION_STATE_LOADED), by nick - see kaillera_retryconnect_all_loaded().
 #define RC_LOADED_MAX 8
@@ -397,6 +402,8 @@ static ResumeSaveJob* ResumeQueuePop() {
 
 static DWORD WINAPI ResumeSaveThread(LPVOID) {
 	ResumeSaveJob* job;
+	// Behind the game (the next one may already be starting) and the UI.
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 	while ((job = ResumeQueuePop()) != NULL)
 		ResumeWriteJob(job);
 	return 0;
@@ -865,6 +872,7 @@ static void ResetSession() {
 	g_track_adopt = false;
 	g_total_frames = -1;
 	g_pending_announce_deadline = 0;
+	g_host_at = -1;
 	ChoiceReset();
 }
 
@@ -938,6 +946,22 @@ static void ChoiceSupersede() {
 		CancelReconnect();
 		ResetSession();
 	}
+}
+
+void kaillera_retryconnect_room_left(const char* nick) {
+	int state;
+	AcquireSRWLockShared(&g_points_lock);
+	state = g_choice_state;
+	ReleaseSRWLockShared(&g_points_lock);
+	// Only before the game: once it runs, a player leaving is the game's Drop.
+	if (state == RC_CHOICE_NONE || !g_active || kaillera_is_game_running())
+		return;
+	if (nick != NULL && nick[0] != 0)
+		kaillera_core_debug("Reconectar cancelado: %s saiu da sala.", nick);
+	else
+		kaillera_core_debug("Reconectar cancelado: voce saiu da sala.");
+	CancelReconnect();
+	ResetSession(); // closes the list (and its picture) on this PC
 }
 
 // chooser: the player who picked the replay (a RETRYCON_REQUEST), NULL for this PC.
@@ -1227,15 +1251,16 @@ bool kaillera_retryconnect_timeline() {
 // "aos 77' (1 x 0)" for the chat, plain ASCII (the others' Kaillera shows it as is).
 static void ChoiceChatMoment(int frame, const ResumeClock* c, char* out, size_t cap) {
 	int at = frame / 60;
+	int a = (c != NULL && (c->flags & RESUME_CLOCK_SWAPPED)) ? 1 : 0, b = 1 - a; // as the scoreboard shows it
 	if (c != NULL && c->kind == RESUME_CLOCK_MATCH && c->period <= 3 && c->half > 0) {
 		unsigned left = c->clock < c->half ? c->clock : c->half;
 		int span = c->period >= 2 ? 15 : 45;
 		int base = c->period >= 2 ? 90 + 15 * (c->period - 2) : 45 * c->period;
 		int minute = base + (int)((long long)span * (c->half - left) / c->half);
-		_snprintf(out, cap, "aos %d' do jogo (%u x %u), %d:%02d do replay", minute, c->score[0], c->score[1], at / 60, at % 60);
+		_snprintf(out, cap, "aos %d' do jogo (%u x %u), %d:%02d do replay", minute, c->score[a], c->score[b], at / 60, at % 60);
 	} else if (c != NULL && c->kind == RESUME_CLOCK_MATCH && c->period == 4) {
 		_snprintf(out, cap, "nos penaltis (%u x %u, penaltis %u x %u), %d:%02d do replay",
-			c->score[0], c->score[1], c->pens[0], c->pens[1], at / 60, at % 60);
+			c->score[a], c->score[b], c->pens[a], c->pens[b], at / 60, at % 60);
 	} else {
 		_snprintf(out, cap, "aos %d:%02d do replay", at / 60, at % 60);
 	}
@@ -1354,21 +1379,24 @@ int kaillera_retryconnect_point_rows(RcPointRow* rows, int cap, char* status, in
 		RcPointRow* row = &rows[n++];
 		memset(row, 0, sizeof(*row));
 		row->frame = best;
+		// "PC de <nick>", this PC's first (Walter, 2026-12-08).
 		for (int i = 0; i < g_local_count; i++) {
 			if (g_local_pts[i].frame == best) {
 				row->local = true;
 				row->clock = g_local_pts[i].clock;
-				strcpy(row->where, "este PC");
+				_snprintf(row->where, sizeof(row->where), "PC de %s", me);
+				row->where[sizeof(row->where) - 1] = 0;
 			}
 		}
 		for (int r = 0; r < g_remote_count; r++) {
 			for (int i = 0; i < g_remote[r].count; i++) {
 				if (g_remote[r].frame[i] != best)
 					continue;
-				if (!row->local && row->clock.kind == RESUME_CLOCK_NONE)
+				// The clock is the same game's: whichever PC read it (one may not have).
+				if (row->clock.kind == RESUME_CLOCK_NONE)
 					row->clock = g_remote[r].clock[i];
 				size_t used = strlen(row->where);
-				_snprintf(row->where + used, sizeof(row->where) - used, "%s%s", used ? ", " : "", g_remote[r].nick);
+				_snprintf(row->where + used, sizeof(row->where) - used, "%sPC de %s", used ? ", " : "", g_remote[r].nick);
 				row->where[sizeof(row->where) - 1] = 0;
 			}
 		}
@@ -1380,11 +1408,12 @@ int kaillera_retryconnect_point_rows(RcPointRow* rows, int cap, char* status, in
 		strcpy(row->where, "todos");
 	}
 	if (status != NULL && status_cap > 0) {
-		_snprintf(status, status_cap, "Pontos salvos de: este PC");
+		// Each PC whose list is here, with how many it has.
+		_snprintf(status, status_cap, "Pontos salvos: PC de %s (%d)", me, g_local_count);
 		status[status_cap - 1] = 0;
 		for (int r = 0; r < g_remote_count; r++) {
 			size_t used = strlen(status);
-			_snprintf(status + used, status_cap - used, ", %s", g_remote[r].nick);
+			_snprintf(status + used, status_cap - used, ", PC de %s (%d)", g_remote[r].nick, g_remote[r].count);
 			status[status_cap - 1] = 0;
 		}
 	}
@@ -1477,6 +1506,7 @@ bool kaillera_retryconnect_point_image(int frame, unsigned char** bgra, int* wid
 #define WCH_E_CIRC ((wchar_t)0x00EA)
 #define WCH_C_CED  ((wchar_t)0x00E7)
 #define WCH_A_TIL  ((wchar_t)0x00E3)
+#define WCH_I_ACUTE ((wchar_t)0x00ED)
 
 void kaillera_retryconnect_clock_label(const ResumeClock* c, wchar_t* out, int cap) {
 	out[0] = 0;
@@ -1487,8 +1517,16 @@ void kaillera_retryconnect_clock_label(const ResumeClock* c, wchar_t* out, int c
 		unsigned left = c->clock;
 		if (c->period >= 4) {
 			_snwprintf(out, cap, L"P%lcnaltis", WCH_E_CIRC);
-		} else if ((c->period >= 1 && left >= half) || ((c->period == 0 || c->period == 2) && left == 0 && (c->flags & RESUME_CLOCK_OVER))) {
+		} else if ((c->period == 0 || c->period == 2) && left == 0 && (c->flags & RESUME_CLOCK_OVER)) {
 			_snwprintf(out, cap, L"Intervalo");
+		} else if (c->period >= 1 && left >= half) {
+			// The kickoff not taken yet (the clock still full) - the game shows "2do 0:00".
+			if (c->period == 1)
+				_snwprintf(out, cap, L"In%lccio do 2%lc tempo (45')", WCH_I_ACUTE, WCH_ORD);
+			else if (c->period == 2)
+				_snwprintf(out, cap, L"In%lccio da prorroga%lc%lco (90')", WCH_I_ACUTE, WCH_C_CED, WCH_A_TIL);
+			else
+				_snwprintf(out, cap, L"Prorroga%lc%lco, in%lccio do 2%lc tempo (105')", WCH_C_CED, WCH_A_TIL, WCH_I_ACUTE, WCH_ORD);
 		} else if (c->period >= 2) {
 			int no = c->period - 1; // extra time's 1st/2nd half
 			int minute = 90 + 15 * (no - 1) + (left ? (int)((long long)15 * (half - left) / half) : 15);
@@ -1509,10 +1547,12 @@ void kaillera_retryconnect_clock_label(const ResumeClock* c, wchar_t* out, int c
 void kaillera_retryconnect_score_label(const ResumeClock* c, wchar_t* out, int cap) {
 	out[0] = 0;
 	if (c->kind == RESUME_CLOCK_MATCH) {
+		// In the order the game's scoreboard shows it then (WE2002 swaps it in the 2nd half).
+		int a = (c->flags & RESUME_CLOCK_SWAPPED) ? 1 : 0, b = 1 - a;
 		if (c->period >= 4)
-			_snwprintf(out, cap, L"%u x %u (p%lcn. %u x %u)", c->score[0], c->score[1], WCH_E_CIRC, c->pens[0], c->pens[1]);
+			_snwprintf(out, cap, L"%u x %u (p%lcn. %u x %u)", c->score[a], c->score[b], WCH_E_CIRC, c->pens[a], c->pens[b]);
 		else
-			_snwprintf(out, cap, L"%u x %u", c->score[0], c->score[1]);
+			_snwprintf(out, cap, L"%u x %u", c->score[a], c->score[b]);
 	}
 	out[cap - 1] = 0;
 }
@@ -1533,7 +1573,27 @@ void kaillera_retryconnect_notify_local_control(int action, int frame_index) {
 	}
 }
 
+int kaillera_retryconnect_host_at(int* age_ms) {
+	int at = g_active ? (int)g_host_at : -1;
+	if (age_ms)
+		*age_ms = at >= 0 ? (int)(GetTickCount() - g_host_at_tick) : 0;
+	return at;
+}
+
 void kaillera_retryconnect_control_callback(char* fromUser, int action, int frame_index) {
+	if (action == RC_ACTION_HOST_AT) {
+		// DLL-only: RetroArch asks kailleraRetryConnectHostAt() - not one
+		// more action in the one-slot mailbox below (where it could take a
+		// STATE_READY's place).
+		if (g_active && !kaillera_retryconnect_can_control()) {
+			g_host_at_tick = GetTickCount();
+			g_host_at = frame_index;
+		}
+		return;
+	}
+	// The host stopped playing (its pause's state, a pause, the go-live).
+	if (action == RC_ACTION_STATE_READY || action == RC_ACTION_PAUSE || action == RC_ACTION_GO_LIVE)
+		g_host_at = -1;
 	if (action == RC_ACTION_NEED_POINT) {
 		SupplyResumePoint(fromUser); // DLL-only: RetroArch never sees it
 		return;

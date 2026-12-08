@@ -108,6 +108,10 @@ enum INSTRUCTION{
                                  // at the match's saved point goes live by itself once every
                                  // other PC has loaded it (kaillera_retryconnect_all_loaded()).
                                  // Never reaches RetroArch.
+#define RC_ACTION_HOST_AT 8      // host: playing the replay (not paused), at frame_index - a few
+                                 // times a second; the other PCs play along and fast-forward to
+                                 // keep up (kailleraRetryConnectHostAt()). Never reaches
+                                 // RetroArch as an action.
 
 #pragma intrinsic(memcmp, memcpy, memset, strcat, strcmp, strcpy, strlen)
 

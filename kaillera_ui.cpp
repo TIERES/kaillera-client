@@ -2287,6 +2287,7 @@ void kaillera_user_game_create_callback(){
 	ExecuteOptions();
 }
 void kaillera_user_game_closed_callback(){
+	kaillera_retryconnect_room_left(NULL); // a Reconectar being picked ends with the room
 	inGame = false;
 	SwitchJoinMessageContext(false);
 	hosting = false;
@@ -2365,6 +2366,7 @@ void kaillera_player_joined_callback(char * username, int ping, unsigned short u
 }
 void kaillera_player_left_callback(char * user, unsigned short id){
 	kaillera_ui_gdebug_color(KAILLERA_COLOR_DARK_BLUE, "* Parts: %s", user);
+	kaillera_retryconnect_room_left(user); // the point's list closes on every PC
 	kaillera_sdlg_LV_GULIST.DeleteRow (kaillera_sdlg_LV_GULIST.Find(id));
 	LoginCheckRemove(id);
 	n02_mcchoices_remove(&g_room_mc, user);
@@ -2374,6 +2376,7 @@ void kaillera_player_left_callback(char * user, unsigned short id){
 	BroadcastAccounts();
 }
 void kaillera_user_kicked_callback(){
+	kaillera_retryconnect_room_left(NULL);
 	inGame = false;
 	SwitchJoinMessageContext(false);
 	hosting = false;
@@ -3492,6 +3495,14 @@ static void RcpRefresh(HWND hDlg) {
 		ListView_SetItemState(list, select_row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
 }
 
+// A message box the list opened (its owner): closed as if by Esc.
+static BOOL CALLBACK RcpCloseOwnedBox(HWND wnd, LPARAM owner) {
+	char cls[16];
+	if (GetWindow(wnd, GW_OWNER) == (HWND)owner && GetClassNameA(wnd, cls, sizeof(cls)) && strcmp(cls, "#32770") == 0)
+		PostMessage(wnd, WM_COMMAND, IDCANCEL, 0);
+	return TRUE;
+}
+
 // The replay's start only goes by the timeline.
 static void RcpSelectionChanged(HWND hDlg) {
 	int row = RcpSelectedRow();
@@ -3520,10 +3531,11 @@ static INT_PTR CALLBACK RetryConnectPointsDlgProc(HWND hDlg, UINT uMsg, WPARAM w
 			g_rcp_row_count = 0;
 			g_rcp_list.initialize();
 			g_rcp_list.handle = GetDlgItem(hDlg, LV_RCPOINTS);
-			g_rcp_list.AddColumn("Momento do jogo", 300);
-			g_rcp_list.AddColumn("Placar", 100);
-			g_rcp_list.AddColumn("Replay", 60);
-			g_rcp_list.AddColumn("Salvo em", 105);
+			// "Salvo em" holds "PC de <nick>, PC de <nick>" - no horizontal scroll bar.
+			g_rcp_list.AddColumn("Momento do jogo", 285);
+			g_rcp_list.AddColumn("Placar", 105);
+			g_rcp_list.AddColumn("Replay", 55);
+			g_rcp_list.AddColumn("Salvo em", 200);
 			g_rcp_list.FullRowSelect();
 			g_rcp_images = ImageList_Create(RCP_THUMB_W, RCP_THUMB_H, ILC_COLOR24, 4, 4);
 			ListView_SetImageList(g_rcp_list.handle, g_rcp_images, LVSIL_SMALL);
@@ -3537,6 +3549,12 @@ static INT_PTR CALLBACK RetryConnectPointsDlgProc(HWND hDlg, UINT uMsg, WPARAM w
 		RcpSelectionChanged(hDlg);
 		return (INT_PTR)TRUE;
 	case WM_N02_RC_POINTS_CLOSE:
+		// Picked/cancelled elsewhere, or a player left the room: the picture
+		// and any message box over the list go too - EndDialog() alone waits
+		// for a message box to be closed by hand.
+		if (g_rcp_preview != NULL)
+			DestroyWindow(g_rcp_preview);
+		EnumThreadWindows(GetCurrentThreadId(), RcpCloseOwnedBox, (LPARAM)hDlg);
 		EndDialog(hDlg, 0);
 		return (INT_PTR)TRUE;
 	case WM_NOTIFY:
@@ -3959,6 +3977,7 @@ LRESULT CALLBACK KailleraServerDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 	case WM_CLOSE:
 		SaveJoinMessageSetting();
 		SaveKailleraDialogLayout(hDlg);
+		kaillera_retryconnect_room_left(NULL);
 
 		KillTimer(hDlg, kaillera_sdlg_sipd_timer);
 		
@@ -4041,6 +4060,7 @@ LRESULT CALLBACK KailleraServerDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 				}
 			case BTN_LEAVE:
 				SaveJoinMessageSetting();
+				kaillera_retryconnect_room_left(NULL);
 				kaillera_leave_game();
 				kaillera_sdlgNormalMode();
 				kaillera_30fps_mode = 0;

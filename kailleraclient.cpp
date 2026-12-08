@@ -1767,6 +1767,13 @@ extern "C" {
 	int KAILLERA_DLLEXP kailleraRetryConnectTimeline(){
 		return kaillera_retryconnect_timeline() ? 1 : 0;
 	}
+	/* A player's PC (not the host) in a Reconectar replay: where the host's
+	   replay is while it plays (RC_ACTION_HOST_AT), and how old that news is
+	   in ms - or -1 (the host paused / sent its state, or it isn't playing).
+	   RetroArch plays along and fast-forwards to keep up. */
+	int KAILLERA_DLLEXP kailleraRetryConnectHostAt(int* ageMs){
+		return kaillera_retryconnect_host_at(ageMs);
+	}
 	/* Host, early in a Reconectar replay: the saved point matching the chosen
 	   replay, into buf (state + picture), and its frame - or -1 (also when
 	   its state isn't stateSize bytes, this core's). Once. */
