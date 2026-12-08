@@ -746,7 +746,8 @@ static void RetryConnectSend(unsigned char subtype, const void* payload, unsigne
 	kx.store_short(payload_len);
 	if (payload_len > 0 && payload != NULL)
 		kx.store_bytes(payload, payload_len);
-	KAILLERAC.connection->send_instruction(&kx);
+	// The last 8 messages in each packet - see k_message::send_instruction(ki, ipm).
+	KAILLERAC.connection->send_instruction(&kx, 8);
 }
 
 void kaillera_retryconnect_send_select(const char* session_id, unsigned short session_id_len) {
@@ -851,7 +852,7 @@ bool kaillera_retryconnect_pump() {
 	DWORD now = p2p_GetTime();
 	if (KAILLERAC.connection && (now - s_last_resend) > KAILLERA_TIMEOUT_NETSYNC_RETR_INTERVAL) {
 		s_last_resend = now;
-		KAILLERAC.connection->resend_message(5);
+		KAILLERAC.connection->resend_message(8); // as many as RetryConnectSend() repeats
 	}
 
 	// Keepalive, same as kaillera_step()'s: that one stops running once the
