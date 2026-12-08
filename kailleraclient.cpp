@@ -190,6 +190,9 @@ static int g_game_mc_slots[2] = { N02_MEMCARD_CHOICE_NONE, N02_MEMCARD_CHOICE_NO
 // friendly results come from it, and whoever leaves mid-game loses triple XP
 // there (Walter, 2026-11-07). Frames since the game started, -1 = no notice.
 static volatile LONG g_game_notice_frame = -1;
+// The game starting now is a Reconectar (kaillera_retryconnect_active() only
+// lasts until it goes live): no notices on its screen after the countdown.
+static bool g_game_reconnect = false;
 #define N02_ACCOUNT_NOTICE_FRAME 300
 #define N02_FINISH_NOTICE_FRAME 480
 #define N02_FINISH_NOTICE "joguem ate o fim! Quem sai no meio de um jogo perde o triplo de XP."
@@ -413,7 +416,11 @@ static void PrepareAccountNotice(int players) {
 		else
 			kaillera_ui_gdebug((char*)"* %s", g_account_notice[i]);
 	}
-	InterlockedExchange(&g_game_notice_frame, 0);
+	// Not on a Reconectar's screen: the match's own start showed it already,
+	// and here it came a few seconds after the countdown, over the game coming
+	// back (Walter, 2026-12-08: "remova os avisos apos a contagem").
+	if (!g_game_reconnect)
+		InterlockedExchange(&g_game_notice_frame, 0);
 }
 
 int WINAPI _gameCallback(char *game, int player, int numplayers){
@@ -428,6 +435,7 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 	// same records the stream below starts with.
 	kaillera_resume_game_start(GameName);
 	kaillera_retryconnect_game_start(numplayers);
+	g_game_reconnect = kaillera_retryconnect_active();
 
 	// The live game's memory card slots, before anything below asks
 	// (CurrentGameMcSlots()). P2P works them out now - the chat that came in
@@ -952,7 +960,12 @@ extern "C" {
 			// WE Camp's notices (its answer to a state - n02_live.h): what the
 			// match counts for, and the end that left the tie tied (what to play now).
 			char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
-			int noticeLines = n02_live_take_notice(notice);
+			bool noticeFinal = false;
+			int noticeLines = n02_live_take_notice(notice, &noticeFinal);
+			// A Reconectar: what the match counts for showed at its own start,
+			// and here it lands right after the countdown - only the end's.
+			if (g_game_reconnect && !noticeFinal)
+				noticeLines = 0;
 			for (int i = 0; i < noticeLines && infos_copy.chatReceivedCallback; i++) {
 				char shown[N02_LIVE_NOTICE_LEN * 3]; // UTF-8 from WE Camp ("A prorrogacao e os penaltis...")
 				N02AsciiFold(notice[i], shown, sizeof(shown));
