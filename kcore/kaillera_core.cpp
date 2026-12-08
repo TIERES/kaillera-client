@@ -510,11 +510,18 @@ void kaillera_ProcessGeneralInstruction(k_instruction * ki) {
 			switch (subtype) {
 			case RETRYCON_SELECT:
 				{
+					// "session_id" or, from a host with the points list, "session_id\0chooser".
+					char payload[64 + 32];
+					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(payload) - 1);
+					ki->load_bytes(payload, n);
+					payload[n] = 0;
 					char session_id[64];
-					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(session_id) - 1);
-					ki->load_bytes(session_id, n);
-					session_id[n] = 0;
-					kaillera_retryconnect_select_callback(ki->user, session_id);
+					strncpy(session_id, payload, sizeof(session_id) - 1);
+					session_id[sizeof(session_id) - 1] = 0;
+					const char* chooser = payload + strlen(payload) + 1;
+					if (chooser > payload + n)
+						chooser = payload + n; // none
+					kaillera_retryconnect_select_callback(ki->user, session_id, chooser);
 					break;
 				}
 			case RETRYCON_CONTROL:
@@ -538,7 +545,32 @@ void kaillera_ProcessGeneralInstruction(k_instruction * ki) {
 					const char* when = payload + strlen(payload) + 1;
 					if (when > payload + n)
 						when = payload + n; // no date/time sent
-					kaillera_retryconnect_request_callback(ki->user, payload, when);
+					// "...\0P": the requester's version lists the points for it to pick.
+					const char* flags = when + strlen(when) + 1;
+					bool choose = flags < payload + n && flags[0] == 'P';
+					kaillera_retryconnect_request_callback(ki->user, payload, when, choose);
+					break;
+				}
+			case RETRYCON_POINTS:
+				{
+					unsigned char payload[1 + 8 * 16];
+					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(payload));
+					ki->load_bytes(payload, n);
+					kaillera_retryconnect_points_callback(ki->user, payload, (int)n);
+					break;
+				}
+			case RETRYCON_CHOICE:
+				{
+					// [frame int32][timeline 1][supplier nick, NUL-terminated]
+					char payload[4 + 1 + 32];
+					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(payload) - 1);
+					ki->load_bytes(payload, n);
+					payload[n] = 0;
+					if (n >= 5) {
+						int frame = 0;
+						memcpy(&frame, payload, sizeof(frame));
+						kaillera_retryconnect_choice_callback(ki->user, frame, payload[4] != 0, payload + 5);
+					}
 					break;
 				}
 			case RETRYCON_TRACK:
@@ -730,14 +762,31 @@ void kaillera_retryconnect_send_nak() {
 	RetryConnectSend(RETRYCON_NAK, NULL, 0);
 }
 void kaillera_retryconnect_send_request(const char* session_id, const char* when) {
+	// "session_id\0when\0P" - an older owner reads the date/time up to the
+	// second '\0'; the "P" says this PC lists the points for its player to pick.
 	char payload[160];
 	int a = min((int)strlen(session_id), 63); // session ids are short ("<pid>-<epoch>")
 	memcpy(payload, session_id, a);
 	payload[a] = 0;
-	int b = when ? min((int)strlen(when), (int)sizeof(payload) - a - 1) : 0;
+	int b = when ? min((int)strlen(when), (int)sizeof(payload) - a - 3) : 0;
 	if (b > 0)
 		memcpy(payload + a + 1, when, b);
-	RetryConnectSend(RETRYCON_REQUEST, payload, (unsigned short)(a + 1 + b));
+	payload[a + 1 + b] = 0;
+	payload[a + 2 + b] = 'P';
+	RetryConnectSend(RETRYCON_REQUEST, payload, (unsigned short)(a + 3 + b));
+}
+void kaillera_retryconnect_send_points(const void* payload, unsigned short len) {
+	RetryConnectSend(RETRYCON_POINTS, payload, len);
+}
+void kaillera_retryconnect_send_choice(int frame, bool timeline, const char* supplier) {
+	char payload[4 + 1 + 32];
+	memcpy(payload, &frame, sizeof(frame));
+	payload[4] = timeline ? 1 : 0;
+	int b = supplier ? min((int)strlen(supplier), 31) : 0;
+	if (b > 0)
+		memcpy(payload + 5, supplier, b);
+	payload[5 + b] = 0;
+	RetryConnectSend(RETRYCON_CHOICE, payload, (unsigned short)(6 + b));
 }
 void kaillera_retryconnect_send_track(int frames, unsigned long long hash) {
 	unsigned char payload[sizeof(int) + sizeof(unsigned long long)];

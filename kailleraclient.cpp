@@ -1750,6 +1750,23 @@ extern "C" {
 	int KAILLERA_DLLEXP kailleraResumePointSave(int frame, const void* state, int stateSize, const void* image, int imageSize){
 		return kaillera_resume_save(frame, state, stateSize, image, imageSize) ? 1 : 0;
 	}
+	/* Three points per match (2026-12-08): slot 0 the newest, 1-2 older ones;
+	   clock: retroarch-k3's rc_point_clock_t (the match's clock and score then,
+	   clockSize bytes - fewer than ResumeClock are zero-filled). */
+	int KAILLERA_DLLEXP kailleraResumePointSave2(int frame, const void* state, int stateSize, const void* image, int imageSize,
+			const void* clock, int clockSize, int slot){
+		ResumeClock c;
+		memset(&c, 0, sizeof(c));
+		if (clock != NULL && clockSize > 0)
+			memcpy(&c, clock, clockSize < (int)sizeof(c) ? clockSize : (int)sizeof(c));
+		return kaillera_resume_save_slot(frame, state, stateSize, image, imageSize, &c, slot) ? 1 : 0;
+	}
+	/* The Reconectar's pick was "por timeline": the replay opens paused (at the
+	   chosen point or its start), no going live by itself - the host steers
+	   and presses Enter. */
+	int KAILLERA_DLLEXP kailleraRetryConnectTimeline(){
+		return kaillera_retryconnect_timeline() ? 1 : 0;
+	}
 	/* Host, early in a Reconectar replay: the saved point matching the chosen
 	   replay, into buf (state + picture), and its frame - or -1 (also when
 	   its state isn't stateSize bytes, this core's). Once. */
