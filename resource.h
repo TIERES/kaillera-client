@@ -144,14 +144,21 @@
 #define CMB_MEMCARD                     1128
 #define CHK_WECAMP_DISCORD              1129
 #define IDC_WECAMP_DISCORD_INFO         1130
+#define RETRYCONNECT_POINTS_DLG         117
+#define LV_RCPOINTS                     1131
+#define IDC_RCP_HINT                    1132
+#define CHK_RCP_TIMELINE                1133
+#define IDC_RCP_STATUS                  1134
+#define BTN_RCP_VIEW                    1135
+#define IDC_RCP_TIMELINE_HINT           1136
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        117
+#define _APS_NEXT_RESOURCE_VALUE        118
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1131
+#define _APS_NEXT_CONTROL_VALUE         1137
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

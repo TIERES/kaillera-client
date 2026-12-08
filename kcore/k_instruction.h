@@ -75,6 +75,14 @@ enum INSTRUCTION{
                             // count and hash right before its GO_LIVE (= what its stream holds); the others
                             // take them at the GO_LIVE, so their saved points match the resumed match's
                             // replay too (see kaillera_retryconnect.cpp).
+// The choice of the point (Walter, 2026-12-08): a SELECT from a host that has it carries "\0" and
+// the chooser's nick after the session id, and a REQUEST from such a player "\0P" after the
+// date/time - older PCs read up to the first '\0' and keep the old flow (no list, the newest point).
+#define RETRYCON_POINTS  6  // payload: [count: 1][count x (frame: int32 LE, ResumeClock: 12 bytes)] - this
+                            // PC's saved points for the replay just opened (every PC sends it, even 0)
+#define RETRYCON_CHOICE  7  // payload: [frame: int32 LE, 0 = the replay's start][timeline: 1][supplier's
+                            // nick, NUL-terminated] - the chooser's pick: the room's owner starts the game,
+                            // the supplier sends that point (RC_ACTION_STATE_READY)
 
 // RETRYCON_CONTROL actions (the payload's leading byte):
 #define RC_ACTION_PAUSE     1  // host paused (RetroArch native pause) at frame_index - peers catch
@@ -100,6 +108,10 @@ enum INSTRUCTION{
                                  // at the match's saved point goes live by itself once every
                                  // other PC has loaded it (kaillera_retryconnect_all_loaded()).
                                  // Never reaches RetroArch.
+#define RC_ACTION_HOST_AT 8      // host: playing the replay (not paused), at frame_index - a few
+                                 // times a second; the other PCs play along and fast-forward to
+                                 // keep up (kailleraRetryConnectHostAt()). Never reaches
+                                 // RetroArch as an action.
 
 #pragma intrinsic(memcmp, memcpy, memset, strcat, strcmp, strcpy, strlen)
 

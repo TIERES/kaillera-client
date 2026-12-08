@@ -39,7 +39,8 @@ void n02_live_left();
 // back to the menu and start a new match with Prorrogacao ON, Gol de ouro
 // OFF, Penaltis ON". Called on the emulator's thread: the lines waiting to be
 // shown (copied to out, at most N02_LIVE_NOTICE_LINES), each only once; 0 = none.
-int n02_live_take_notice(char out[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN]);
+// final (optional): true when they answer the match's final state (the end's).
+int n02_live_take_notice(char out[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN], bool* final = NULL);
 
 // A new game started: a notice of the previous one that never got shown is dropped.
 void n02_live_clear_notice();

@@ -25,4 +25,11 @@ void kaillera_GetServerName(char* out, int cap);
 
 bool ValidateGameBeforePlay(const char* gameName);
 
+// Reconectar's point list (kcore/kaillera_retryconnect.h) - from any thread:
+// open it if this PC picks the point now, refresh it (another PC's points
+// came), close it (the pick was made or the Reconectar ended).
+void kaillera_ui_rc_points_open();
+void kaillera_ui_rc_points_changed();
+void kaillera_ui_rc_points_close();
+
 

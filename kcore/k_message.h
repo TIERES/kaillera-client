@@ -107,7 +107,24 @@ public:
 	        k_message::send(temp, l);
 	    }
 
-	    bool send(char * buf, int len){
+		// The same, the packet repeating the last `ipm` messages instead of
+		// default_ipm's 3. A server (EmuLinker-K) that sees a gap in a player's
+		// message numbers marks the game desynched and ignores its game data
+		// from then on; while a Reconectar replay plays, these are almost the
+		// only messages (no GAMEDATA), so a burst of lost packets - the host
+		// uploading a state - had nothing after it to fill the hole
+		// ("Jogador largou um pacote", 2026-12-08).
+	    void send_instruction(k_instruction * arg_0, int ipm){
+			char temp[32768];
+	        int l = arg_0->write_to_message(temp, 32767);
+	        k_message::send_ipm(temp, l, ipm);
+	    }
+
+	    bool send(char * buf, int len){ // k_socket::send()'s override
+	        return send_ipm(buf, len, 0);
+	    }
+
+	    bool send_ipm(char * buf, int len, int ipm){
 	        unsigned short vx = last_sent_instruction++;
 			k_instruction* ibuf = (k_instruction*)buf;
 
@@ -123,7 +140,7 @@ public:
 		memcpy(kip.body, buf, len);
 		out_cache.add(kip);
 
-        send_message(default_ipm);
+        send_message(ipm > 0 ? ipm : default_ipm);
         return true;
     }
 

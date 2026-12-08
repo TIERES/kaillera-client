@@ -173,12 +173,99 @@ bool kaillera_resume_save(int frame, const void* state, int state_size, const vo
 // (kailleraShutdown(), before the DLL is unloaded).
 void kaillera_resume_wait();
 
+// Three saved points per match (Walter, 2026-12-08): a freeze left the only
+// one - the newest every PC confirmed - frozen too. RetroArch now hands over
+// the newest one (slot 0) and two older ones about a minute apart (slots 1
+// and 2), each with the match's clock and score then, read from the game's
+// RAM by the Placar ao vivo (retroarch-k3's rc_point_clock_t - the same 12
+// bytes). The Reconectar lists them to pick from. Read whether or not the
+// player is logged into WE Camp (2026-12-08: two test accounts got "momento
+// do jogo desconhecido").
+#pragma pack(push, 1)
+struct ResumeClock {
+	unsigned char kind;     // RESUME_CLOCK_*
+	unsigned char period;   // 0/1 the halves, 2/3 extra time, 4 the penalty shootout
+	unsigned char flags;    // RESUME_CLOCK_OVER, RESUME_CLOCK_SWAPPED
+	unsigned char reserved;
+	unsigned char score[2];
+	unsigned char pens[2];  // the shootout's score (period 4)
+	unsigned short clock;   // frames left in the period
+	unsigned short half;    // the period's length in frames
+};
+#pragma pack(pop)
+#define RESUME_CLOCK_NONE  0 // not a game the Placar ao vivo reads (or not logged in)
+#define RESUME_CLOCK_MATCH 1 // a match being played
+#define RESUME_CLOCK_MENU  2 // out of a match (menus, the result screen...)
+#define RESUME_CLOCK_OVER  1 // the referee ended the period
+#define RESUME_CLOCK_SWAPPED 2 // the game's scoreboard shows VISITA first then (WE2002's 2nd half)
+
+#define RESUME_SLOTS 3
+bool kaillera_resume_save_slot(int frame, const void* state, int state_size, const void* image, int image_size,
+	const ResumeClock* clock, int slot);
+
+// The choice of the point (Walter, 2026-12-08). Whoever picked the replay
+// (the "chooser") gets a list of every saved point of that replay - this
+// PC's, with their pictures, and the others' (RETRYCON_POINTS, as text) - and
+// picks one, or the replay's start; "Reconectar por timeline" opens the
+// replay paused there instead of going live by itself, for the host to
+// fast-forward/pause to the moment and press Enter (the first version's
+// toolbar). The pick (RETRYCON_CHOICE) goes to everyone: the room's owner
+// starts the game, and the PC that has the point sends it like a pause.
+#define RC_POINTS_MAX 8 // points listed per PC
+struct RcPointRow {
+	int frame;          // the replay's frame; 0 = its start (timeline only)
+	ResumeClock clock;
+	bool local;         // this PC has it - its picture can be shown
+	char where[100];    // "PC de TUTORIAL, PC de TESTE"
+};
+// The rows for the list (newest first, the replay's start last) and a
+// status line (whose lists came). Any thread.
+int kaillera_retryconnect_point_rows(RcPointRow* rows, int cap, char* status, int status_cap);
+// A point of this PC's: its picture as 32-bit top-down BGRA pixels
+// (malloc()'d - the caller frees them). false if there's none.
+bool kaillera_retryconnect_point_image(int frame, unsigned char** bgra, int* width, int* height);
+// The match's clock as a label: "32' do 2o tempo (77')" (with the ordinal
+// sign); the score as "1 x 0".
+void kaillera_retryconnect_clock_label(const ResumeClock* c, wchar_t* out, int cap);
+void kaillera_retryconnect_score_label(const ResumeClock* c, wchar_t* out, int cap);
+// A pick is waiting on this PC (the dialog should be up): its serial, else 0.
+int kaillera_retryconnect_choosing_here();
+// Another PC's list came (`nick`'s).
+bool kaillera_retryconnect_list_from(const char* nick);
+// This PC picks (the dialog, UI thread): frame 0 = the replay's start.
+// serial: kaillera_retryconnect_choosing_here()'s when the dialog opened.
+void kaillera_retryconnect_choose(int serial, int frame, bool timeline);
+// This PC gave up picking: the Reconectar is cancelled on every PC.
+void kaillera_retryconnect_choose_cancel(int serial);
+// Some player (`chooser`) is picking the point now - the room's owner's
+// Start would make it a normal game.
+bool kaillera_retryconnect_pick_waiting(char* chooser, int cap);
+// The room's owner starts a new game instead: the pick is cancelled on every PC.
+void kaillera_retryconnect_abort_pick();
+// The pick made: "Reconectar por timeline" - RetroArch neither goes live by
+// itself nor hides the messages; the host steers (kailleraRetryConnectTimeline()).
+bool kaillera_retryconnect_timeline();
+// A player left the room - `nick`, or this PC (NULL: Leave, Kaillera closed,
+// the room closed) - before the Reconectar's game started: it's cancelled,
+// and the list and its picture close on every PC (Walter, 2026-12-08).
+void kaillera_retryconnect_room_left(const char* nick);
+
+// The host plays the replay (Walter, 2026-12-08: a player's screen stayed on
+// the host's last pause while the host fast-forwarded the timeline). While it
+// isn't paused, the host's RetroArch says where it is (RC_ACTION_HOST_AT, a
+// few times a second); the other PCs play the same state with the same input,
+// fast-forwarding to keep up - so they see what the host sees.
+// The host's replay position, or -1 (none since its last pause/state); its
+// age in ms in *age_ms.
+int kaillera_retryconnect_host_at(int* age_ms);
+
 // Host, once, early in a Reconectar replay: the saved point that matches the
 // chosen replay (found when it was opened), state + picture bytes into buf -
 // returns the byte count and its frame (-1: none, already taken, or a state
 // that isn't `state_size` bytes, this core's). The caller loads it, seeks to
 // the frame and hands it to everyone like a pause.
 int kaillera_retryconnect_take_resume_point(void* buf, int cap, int state_size, int* out_frame);
+// (The chosen one, when the replay's chooser picked one of this PC's.)
 
 // Going live by itself (Walter, 2026-12-03): when the replay opens at the
 // match's saved point, every PC loads that same state and nobody has to look

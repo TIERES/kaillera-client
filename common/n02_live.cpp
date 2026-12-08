@@ -23,6 +23,7 @@ static char g_resume[64];
 // waiting for the emulator's thread to show it.
 static char g_notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
 static int g_notice_lines;
+static bool g_notice_final; // the answer to the match's final state
 static volatile LONG g_notice_pending;
 static void Kick();
 
@@ -76,6 +77,7 @@ static DWORD WINAPI LiveThread(LPVOID) {
 				EnterCriticalSection(&g_lock);
 				memcpy(g_notice, notice, sizeof(g_notice));
 				g_notice_lines = lines;
+				g_notice_final = final;
 				LeaveCriticalSection(&g_lock);
 				InterlockedExchange(&g_notice_pending, 1);
 			}
@@ -151,12 +153,16 @@ void n02_live_left() {
 	Kick();
 }
 
-int n02_live_take_notice(char out[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN]) {
+int n02_live_take_notice(char out[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN], bool* final) {
+	if (final)
+		*final = false;
 	if (!g_notice_pending)
 		return 0;
 	EnterCriticalSection(&g_lock);
 	int lines = InterlockedExchange(&g_notice_pending, 0) ? g_notice_lines : 0;
 	memcpy(out, g_notice, sizeof(g_notice));
+	if (final)
+		*final = g_notice_final;
 	LeaveCriticalSection(&g_lock);
 	return lines;
 }
