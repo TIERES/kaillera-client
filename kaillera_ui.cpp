@@ -3467,7 +3467,7 @@ static void RcpRefresh(HWND hDlg) {
 			_snwprintf(when, 24, L"%d:%02d", at / 60, at % 60);
 			_snwprintf(where, 110, L"%S", r->where);
 		} else {
-			_snwprintf(clock, 80, L"In%lccio da partida (s%lc pela timeline)", (wchar_t)0x00ED, (wchar_t)0x00F3);
+			_snwprintf(clock, 80, L"Inicio da partida (so pela timeline)");
 			score[0] = 0;
 			_snwprintf(when, 24, L"0:00");
 			where[0] = 0;

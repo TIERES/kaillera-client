@@ -5,8 +5,9 @@
 #include <string.h>
 #include <ctype.h>
 
-// This file is UTF-8: the popup's texts are narrow literals (they keep their
-// bytes whatever code page compiles them) converted with CP_UTF8 at run time.
+// The popup's texts are plain ASCII, like every message the DLL shows (Walter,
+// 2026-12-08); they're still converted with CP_UTF8 at run time - the nicks
+// and the game's name in them may have accents (ToUtf8()).
 
 n02_content_id_fn n02_content_id_cb = NULL;
 
@@ -218,30 +219,30 @@ void n02_iso_popup_text(const n02_isoverdict* v, const char* me, const char* gam
 
 	if (v->majority >= 0 && myGroup >= 0 && myGroup != v->majority) {
 		ToUtf8(v->nicks[v->majority], a, sizeof(a));
-		_snprintf(line, sizeof(line) - 1, "A SUA ISO deste jogo é diferente da dos outros jogadores da sala (%s).\n\n"
+		_snprintf(line, sizeof(line) - 1, "A SUA ISO deste jogo e diferente da dos outros jogadores da sala (%s).\n\n"
 			"Jogo: %s\n\n"
 			"Baixe a ISO de novo do mesmo site/fonte que eles usaram, troque o arquivo e entre na sala de novo.\n\n", a, file);
 	} else if (v->majority >= 0) {
 		ToUtf8(v->odd, a, sizeof(a));
-		_snprintf(line, sizeof(line) - 1, "A ISO de %s é diferente da dos outros jogadores da sala.\n\n"
+		_snprintf(line, sizeof(line) - 1, "A ISO de %s e diferente da dos outros jogadores da sala.\n\n"
 			"Jogo: %s\n\n"
-			"%s %s baixar a ISO de novo do mesmo site/fonte que vocês usaram, trocar o arquivo e entrar na sala de novo.\n\n",
+			"%s %s baixar a ISO de novo do mesmo site/fonte que voces usaram, trocar o arquivo e entrar na sala de novo.\n\n",
 			a, file, a, v->odd_count > 1 ? "precisam" : "precisa");
 	} else if (v->groups == 2 && v->size[0] == 1 && v->size[1] == 1) {
 		ToUtf8(v->nicks[0], a, sizeof(a));
 		ToUtf8(v->nicks[1], b, sizeof(b));
-		_snprintf(line, sizeof(line) - 1, "As ISOs de %s e de %s são diferentes, e não dá para saber qual está certa.\n\n"
+		_snprintf(line, sizeof(line) - 1, "As ISOs de %s e de %s sao diferentes, e nao da para saber qual esta certa.\n\n"
 			"Jogo: %s\n\n"
 			"Baixem a ISO de novo do mesmo site/fonte, troquem o arquivo e entrem na sala de novo.\n\n", a, b, file);
 	} else {
-		_snprintf(line, sizeof(line) - 1, "Os jogadores desta sala estão com ISOs diferentes, e não dá para saber qual está certa.\n\n"
+		_snprintf(line, sizeof(line) - 1, "Os jogadores desta sala estao com ISOs diferentes, e nao da para saber qual esta certa.\n\n"
 			"Jogo: %s\n\n"
 			"Baixem a ISO de novo, todos do mesmo site/fonte, troquem o arquivo e entrem na sala de novo.\n\n", file);
 	}
 	line[sizeof(line) - 1] = 0;
 	Append(text, sizeof(text), line);
 	Append(text, sizeof(text), "Com ISOs diferentes a partida pode dessincronizar, o M. Card Online pode vir em branco "
-		"e o jogo não aparece no Ao vivo do WE Camp.\n\nCódigo da ISO de cada jogador:\n");
+		"e o jogo nao aparece no Ao vivo do WE Camp.\n\nCodigo da ISO de cada jogador:\n");
 	for (int p = 0; p < v->players; p++) {
 		ToUtf8(v->player[p], a, sizeof(a));
 		_snprintf(line, sizeof(line) - 1, "    %s: %s\n", a, v->id[v->player_group[p]]);

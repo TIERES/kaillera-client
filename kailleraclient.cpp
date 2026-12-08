@@ -520,6 +520,47 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 
 }
 
+	// Text for the emulator's screen in plain ASCII (Walter, 2026-12-08: "algumas
+	// possuem acento e nao sao exibidas"). The Kaillera server's own messages
+	// ("Dessincronizacao detectada! Jogador largou um pacote") and the players'
+	// chat come in the ANSI code page, which RetroArch's on-screen chat reads as
+	// UTF-8 - "Dessincroniza??o"; WE Camp's notices are UTF-8. An accented letter
+	// loses its accent; anything else outside ASCII becomes '?'.
+	static void N02AsciiFold(const char* in, char* out, int cap) {
+		bool ascii = true;
+		for (const unsigned char* p = (const unsigned char*)in; *p && ascii; p++)
+			ascii = *p < 0x80;
+		if (ascii) {
+			strncpy(out, in, cap - 1);
+			out[cap - 1] = 0;
+			return;
+		}
+		wchar_t w[1024];
+		if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in, -1, w, 1024) == 0
+				&& MultiByteToWideChar(1252, 0, in, -1, w, 1024) == 0) {
+			out[0] = 0;
+			return;
+		}
+		w[1023] = 0;
+		// U+00C0..U+00FF
+		static const char latin[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+		int o = 0;
+		for (int i = 0; w[i] != 0 && o < cap - 4; i++) {
+			wchar_t c = w[i];
+			if (c < 0x80) out[o++] = (char)c;
+			else if (c >= 0xC0 && c <= 0xFF) out[o++] = latin[c - 0xC0];
+			else if (c == 0x2026) { out[o++] = '.'; out[o++] = '.'; out[o++] = '.'; }
+			else if (c == 0xBA || c == 0xB0) out[o++] = 'o';
+			else if (c == 0xAA) out[o++] = 'a';
+			else if (c == 0xA0) out[o++] = ' ';
+			else if (c == 0x2018 || c == 0x2019 || c == 0xB4) out[o++] = '\'';
+			else if (c == 0x201C || c == 0x201D || c == 0xAB || c == 0xBB) out[o++] = '"';
+			else if (c == 0x2013 || c == 0x2014 || c == 0xB7) out[o++] = '-';
+			else out[o++] = '?';
+		}
+		out[o] = 0;
+	}
+
 	void WINAPI _chatReceivedCallback(char *nick, char *text){
 		if (out != INVALID_HANDLE_VALUE) {
 			RecordingBuffer.put_char(8);
@@ -533,8 +574,13 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 			}
 		}
 		n02_stream_push_chat(nick, text);
-		if (infos_copy.chatReceivedCallback)
-			infos_copy.chatReceivedCallback(nick, text);
+		// The replay and the stream keep the text as it came; the nick too (RetroArch
+		// matches the [SYNC] lines' nick to the game's players).
+		if (infos_copy.chatReceivedCallback) {
+			char shown[1024];
+			N02AsciiFold(text, shown, sizeof(shown));
+			infos_copy.chatReceivedCallback(nick, shown);
+		}
 	}
 	void WINAPI _clientDroppedCallback(char *nick, int playernb){
 		if (out != INVALID_HANDLE_VALUE) {
@@ -892,8 +938,11 @@ extern "C" {
 			if (g_game_notice_frame >= 0) {
 				LONG frame = ++g_game_notice_frame;
 				if (frame == N02_ACCOUNT_NOTICE_FRAME && infos_copy.chatReceivedCallback)
-					for (int i = 0; i < g_account_notice_lines; i++)
-						infos_copy.chatReceivedCallback((char*)"WE Camp", g_account_notice[i]);
+					for (int i = 0; i < g_account_notice_lines; i++) {
+						char shown[256]; // the nicks in it may have accents
+						N02AsciiFold(g_account_notice[i], shown, sizeof(shown));
+						infos_copy.chatReceivedCallback((char*)"WE Camp", shown);
+					}
 				if (frame >= N02_FINISH_NOTICE_FRAME) {
 					g_game_notice_frame = -1;
 					if (g_account_notice_all && infos_copy.chatReceivedCallback)
@@ -904,8 +953,11 @@ extern "C" {
 			// match counts for, and the end that left the tie tied (what to play now).
 			char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
 			int noticeLines = n02_live_take_notice(notice);
-			for (int i = 0; i < noticeLines && infos_copy.chatReceivedCallback; i++)
-				infos_copy.chatReceivedCallback((char*)"WE Camp", notice[i]);
+			for (int i = 0; i < noticeLines && infos_copy.chatReceivedCallback; i++) {
+				char shown[N02_LIVE_NOTICE_LEN * 3]; // UTF-8 from WE Camp ("A prorrogacao e os penaltis...")
+				N02AsciiFold(notice[i], shown, sizeof(shown));
+				infos_copy.chatReceivedCallback((char*)"WE Camp", shown);
+			}
 #ifdef KAILLERA
 
 #ifdef RECORDER

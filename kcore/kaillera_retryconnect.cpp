@@ -1501,13 +1501,8 @@ bool kaillera_retryconnect_point_image(int frame, unsigned char** bgra, int* wid
 	return ok;
 }
 
-// Characters outside ASCII, by code (this file is compiled with the ANSI code page).
-#define WCH_ORD    ((wchar_t)0x00BA) // o ordinal
-#define WCH_E_CIRC ((wchar_t)0x00EA)
-#define WCH_C_CED  ((wchar_t)0x00E7)
-#define WCH_A_TIL  ((wchar_t)0x00E3)
-#define WCH_I_ACUTE ((wchar_t)0x00ED)
-
+// Plain ASCII, like every message the DLL shows (Walter, 2026-12-08: no accents -
+// RetroArch's screen showed the ANSI ones as "?").
 void kaillera_retryconnect_clock_label(const ResumeClock* c, wchar_t* out, int cap) {
 	out[0] = 0;
 	if (c->kind == RESUME_CLOCK_MENU) {
@@ -1516,29 +1511,29 @@ void kaillera_retryconnect_clock_label(const ResumeClock* c, wchar_t* out, int c
 		unsigned half = c->half ? c->half : 18000;
 		unsigned left = c->clock;
 		if (c->period >= 4) {
-			_snwprintf(out, cap, L"P%lcnaltis", WCH_E_CIRC);
+			_snwprintf(out, cap, L"Penaltis");
 		} else if ((c->period == 0 || c->period == 2) && left == 0 && (c->flags & RESUME_CLOCK_OVER)) {
 			_snwprintf(out, cap, L"Intervalo");
 		} else if (c->period >= 1 && left >= half) {
 			// The kickoff not taken yet (the clock still full) - the game shows "2do 0:00".
 			if (c->period == 1)
-				_snwprintf(out, cap, L"In%lccio do 2%lc tempo (45')", WCH_I_ACUTE, WCH_ORD);
+				_snwprintf(out, cap, L"Inicio do 2o tempo (45')");
 			else if (c->period == 2)
-				_snwprintf(out, cap, L"In%lccio da prorroga%lc%lco (90')", WCH_I_ACUTE, WCH_C_CED, WCH_A_TIL);
+				_snwprintf(out, cap, L"Inicio da prorrogacao (90')");
 			else
-				_snwprintf(out, cap, L"Prorroga%lc%lco, in%lccio do 2%lc tempo (105')", WCH_C_CED, WCH_A_TIL, WCH_I_ACUTE, WCH_ORD);
+				_snwprintf(out, cap, L"Prorrogacao, inicio do 2o tempo (105')");
 		} else if (c->period >= 2) {
 			int no = c->period - 1; // extra time's 1st/2nd half
 			int minute = 90 + 15 * (no - 1) + (left ? (int)((long long)15 * (half - left) / half) : 15);
-			_snwprintf(out, cap, L"Prorroga%lc%lco, %d%lc tempo (%d%s')", WCH_C_CED, WCH_A_TIL, no, WCH_ORD, minute, left ? L"" : L"+");
+			_snwprintf(out, cap, L"Prorrogacao, %do tempo (%d%s')", no, minute, left ? L"" : L"+");
 		} else {
 			int in_half = left ? (int)((long long)45 * (half - left) / half) : 45;
 			int minute = in_half + 45 * c->period;
 			const wchar_t* plus = left ? L"" : L"+"; // the half's stoppage time
 			if (c->period == 0)
-				_snwprintf(out, cap, L"%d%s' do 1%lc tempo", minute, plus, WCH_ORD);
+				_snwprintf(out, cap, L"%d%s' do 1o tempo", minute, plus);
 			else
-				_snwprintf(out, cap, L"%d%s' do 2%lc tempo (%d%s')", in_half, plus, WCH_ORD, minute, plus);
+				_snwprintf(out, cap, L"%d%s' do 2o tempo (%d%s')", in_half, plus, minute, plus);
 		}
 	}
 	out[cap - 1] = 0;
@@ -1550,7 +1545,7 @@ void kaillera_retryconnect_score_label(const ResumeClock* c, wchar_t* out, int c
 		// In the order the game's scoreboard shows it then (WE2002 swaps it in the 2nd half).
 		int a = (c->flags & RESUME_CLOCK_SWAPPED) ? 1 : 0, b = 1 - a;
 		if (c->period >= 4)
-			_snwprintf(out, cap, L"%u x %u (p%lcn. %u x %u)", c->score[a], c->score[b], WCH_E_CIRC, c->pens[a], c->pens[b]);
+			_snwprintf(out, cap, L"%u x %u (pen. %u x %u)", c->score[a], c->score[b], c->pens[a], c->pens[b]);
 		else
 			_snwprintf(out, cap, L"%u x %u", c->score[a], c->score[b]);
 	}
