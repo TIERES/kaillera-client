@@ -44,7 +44,19 @@ if [ ! -f config.mk ] || [ -n "$(find configure qb -newer config.mk -print -quit
   ./configure > .jenkins-configure.log 2>&1 || { tail -40 .jenkins-configure.log; exit 1; }
   echo "configure ok"
 fi
-make OUTDIR=out -j4
+set +e
+make OUTDIR=out -j4 2>&1 | tee .jenkins-make.log
+st=${PIPESTATUS[0]}
+# dependencias (.d) apontando para arquivo que nao existe mais (pasta movida, arquivo apagado no git):
+# recompila do zero uma vez
+if [ $st -ne 0 ] && grep -qE "No rule to make target|Sem regra para processar o alvo" .jenkins-make.log; then
+  echo "== dependencias velhas: recompilando do zero =="
+  rm -rf out/obj-unix
+  make OUTDIR=out -j4
+  st=$?
+fi
+rm -f .jenkins-make.log
+exit $st
 '@
 
 $exe = Join-Path $Pasta 'out\retroarch.exe'
