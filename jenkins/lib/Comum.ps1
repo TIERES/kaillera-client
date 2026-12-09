@@ -72,6 +72,29 @@ function Invoke-GitHub([string]$rota) {
     Get-Json "https://api.github.com/$rota" $h
 }
 
+# Escrita na API do GitHub (criar tag, commit do version.all): precisa do GH_TOKEN com
+# "Contents: write" nos dois repos. Devolve o JSON da resposta; erro com o status e a mensagem.
+function Send-GitHub([string]$metodo, [string]$rota, $corpo) {
+    if (-not $env:GH_TOKEN) { throw 'credencial github-tieres ausente (GH_TOKEN): sem ela a Jenkins nao cria tags' }
+    $id = [guid]::NewGuid().ToString('N')
+    $arq = Join-Path $env:TEMP "gh-$id.json"
+    $resp = Join-Path $env:TEMP "gh-$id.out"
+    try {
+        [IO.File]::WriteAllText($arq, ($corpo | ConvertTo-Json -Depth 6 -Compress), $Script:Utf8)
+        $code = & curl.exe -s -o $resp -w '%{http_code}' -X $metodo -H 'Accept: application/vnd.github+json' `
+            -H "Authorization: Bearer $env:GH_TOKEN" -H 'Content-Type: application/json; charset=utf-8' `
+            --data-binary "@$arq" "https://api.github.com/$rota"
+        $texto = if (Test-Path $resp) { [IO.File]::ReadAllText($resp, [Text.Encoding]::UTF8) } else { '' }
+        if ("$code" -notmatch '^2') {
+            $dica = if ("$code" -in '401', '403', '404') { ' (o token github-tieres tem "Contents: write" neste repo?)' } else { '' }
+            throw "GitHub $metodo $rota respondeu $($code)$($dica): $($texto.Substring(0, [Math]::Min(300, $texto.Length)))"
+        }
+        if ($texto.Trim()) { $texto | ConvertFrom-Json }
+    } finally {
+        Remove-Item $arq, $resp -ErrorAction SilentlyContinue
+    }
+}
+
 function Test-GitHub([string]$rota) {
     $h = @('-H', 'Accept: application/vnd.github+json')
     if ($env:GH_TOKEN) { $h += '-H'; $h += "Authorization: Bearer $env:GH_TOKEN" }

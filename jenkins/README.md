@@ -28,20 +28,26 @@ do GitHub a cada build. Para mudar um passo, mude o script e faça o push.
 
 ## Release
 
-Antes:
+Antes: só o merge do que vai sair no `master` do kaillera-client e do fork. A Jenkins cria as tags.
 
-1. **DLL**: crie a tag `v.TIERES.0.N` no kaillera-client. O CI do GitHub compila e publica o Release.
-2. **Fork** (modo completo): commit "Versão 1.16.0.K.FFW.TIERES.0.N" (version.all etc.) e tag
-   `v1.16.0.K.FFW.TIERES.0.N` no retroarch-k3-ffw.
-3. **Card**: não precisa mexer. A versão, os links do archive.org e o plugin dos cards da página inicial
-   seguem o pacote que o atualizador serve (`public.published_package` no wg-camp). As novidades da
-   versão vão no parâmetro `NOVIDADES`. Só o texto fixo do card (a lista de recursos) muda por commit no `main`.
+- **Tags**: `DLL_TAG` e `FORK_REF` podem ficar em branco.
+  - Em branco: a Jenkins usa a última tag se o `master` não mudou desde ela. Se mudou, cria a seguinte
+    (0.41 → 0.42).
+  - Tag informada que ainda não existe: a Jenkins cria. No DLL, a tag anotada vai no `master` e o job espera o
+    CI publicar o GitHub Release. No fork, a Jenkins faz o commit "Versão 1.16.0.K.FFW.TIERES.0.N" no
+    `version.all` do `master` e cria a tag nele.
+  - Tag que já existe: a Jenkins usa.
+  - Tudo pela API do GitHub, com a credencial `github-tieres`, que precisa de "Contents: write" nos dois repos.
+- **Card**: não precisa mexer. A versão, os links do archive.org e o plugin dos cards da página inicial
+  seguem o pacote que o atualizador serve (`public.published_package` no wg-camp). As novidades da
+  versão vão no parâmetro `NOVIDADES`. Só o texto fixo do card (a lista de recursos) muda por commit no `main`.
 
-Depois rode o job `release` com `MODO`, `DLL_TAG`, `FORK_REF` e, se quiser, `NOVIDADES`: uma linha por
-parágrafo, texto puro. O card mostra "Novidades da 0.N: ..." enquanto a 0.N for a versão publicada.
+Rode o job `release` com `MODO` e, se quiser, `NOVIDADES`: uma linha por parágrafo, texto puro. O card
+mostra "Novidades da 0.N: ..." enquanto a 0.N for a versão publicada.
 
 | Etapa | |
 |---|---|
+| Tags | cria as que faltam (veja acima); com `ENSAIO` só mostra o que criaria e usa as últimas que existem |
 | Conferir | tags existem no GitHub; a versão ainda não está no archive.org |
 | DLL do GitHub Release | baixa x64/x86 e confere `N02 <tag>` |
 | retroarch.exe | compila a tag em `C:\w\_fork` (incremental) e confere a versão |

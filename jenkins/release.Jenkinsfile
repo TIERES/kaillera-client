@@ -1,4 +1,6 @@
 // Release do RetroArch TIERES (job "release" da Jenkins WE Camp).
+//   tags:     a Jenkins cria no GitHub as que faltam (DLL: tag no master + espera o CI publicar o
+//             Release; fork: commit do version.all + tag) - em branco, a seguinte se o master mudou
 //   completo: exe do fork (tag) + DLL do GitHub Release (tag) -> pacotes light/completo/graficos
 //             -> archive.org -> atualizador do site (o card da pagina inicial ja segue o pacote)
 //             -> NOVIDADES no card (se preenchido) -> deploy do wg-camp (main)
@@ -17,9 +19,9 @@ pipeline {
         choice(name: 'MODO', choices: ['completo', 'so-dll'],
                description: 'completo: exe + DLL + pacotes + archive.org + atualizador. so-dll: so o DLL no atualizador.')
         string(name: 'DLL_TAG', defaultValue: '', trim: true,
-               description: 'Tag do kaillera-client que ja tem GitHub Release (o CI compila quando a tag e criada). Ex.: v.TIERES.0.41')
+               description: 'Tag do kaillera-client. Em branco: a Jenkins usa a ultima se o master nao mudou, senao cria a seguinte (ex.: v.TIERES.0.42). Tag que ainda nao existe: a Jenkins cria no master e espera o CI publicar o Release.')
         string(name: 'FORK_REF', defaultValue: '', trim: true,
-               description: 'Tag do fork retroarch-k3-ffw (so no modo completo). Ex.: v1.16.0.K.FFW.TIERES.0.19')
+               description: 'Tag do fork retroarch-k3-ffw (so no modo completo). Em branco: a Jenkins usa a ultima se o master nao mudou, senao cria a seguinte. Tag que ainda nao existe: a Jenkins faz o commit do version.all no master e cria a tag. Ex.: v1.16.0.K.FFW.TIERES.0.20')
         text(name: 'NOVIDADES', defaultValue: '',
              description: 'Novidades desta versao no card do RetroArch da pagina inicial do WE Camp (so no modo completo). Uma linha = um paragrafo, texto puro (sem HTML), ate 20 linhas. Em branco: o card fica so com a versao e o link, que ja seguem o pacote publicado.')
         booleanParam(name: 'DEPLOY_WECAMP', defaultValue: true,
@@ -28,19 +30,33 @@ pipeline {
                      description: 'Ensaio: compila, monta os pacotes e simula atualizador e wg-camp, mas nao publica nada (aceita versao ja publicada).')
     }
     stages {
-        stage('Conferir') {
+        stage('Tags') {
             agent any
             steps {
                 checkout scm
                 withCredentials([usernamePassword(credentialsId: 'github-tieres', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
                     powershell '''
                         $e = if ($env:ENSAIO -eq 'true') { @{ Ensaio = $true } } else { @{} }
-                        .\\jenkins\\lib\\release-verificar.ps1 -Modo $env:MODO -DllTag $env:DLL_TAG -ForkRef $env:FORK_REF -Novidades $env:NOVIDADES @e
+                        .\\jenkins\\lib\\criar-tags.ps1 -Modo $env:MODO -DllTag $env:DLL_TAG -ForkRef $env:FORK_REF -Saida saida\\tags.json @e
                     '''
                 }
                 script {
-                    currentBuild.description = (params.MODO == 'completo' ? "${params.FORK_REF} + ${params.DLL_TAG}" : "${params.DLL_TAG} (so DLL)") +
+                    def t = readJSON file: 'saida/tags.json'
+                    env.TAG_DLL = t.dll
+                    env.TAG_FORK = t.fork ?: ''
+                    currentBuild.description = (params.MODO == 'completo' ? "${env.TAG_FORK} + ${env.TAG_DLL}" : "${env.TAG_DLL} (so DLL)") +
                                                (params.ENSAIO ? ' - ENSAIO' : '')
+                }
+            }
+        }
+        stage('Conferir') {
+            agent any
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'github-tieres', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+                    powershell '''
+                        $e = if ($env:ENSAIO -eq 'true') { @{ Ensaio = $true } } else { @{} }
+                        .\\jenkins\\lib\\release-verificar.ps1 -Modo $env:MODO -DllTag $env:TAG_DLL -ForkRef $env:TAG_FORK -Novidades $env:NOVIDADES @e
+                    '''
                 }
             }
         }
@@ -48,7 +64,7 @@ pipeline {
             agent any
             steps {
                 withCredentials([usernamePassword(credentialsId: 'github-tieres', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
-                    powershell '.\\jenkins\\lib\\baixar-dll-release.ps1 -Tag $env:DLL_TAG -Saida saida\\dll'
+                    powershell '.\\jenkins\\lib\\baixar-dll-release.ps1 -Tag $env:TAG_DLL -Saida saida\\dll'
                 }
             }
         }
@@ -59,7 +75,7 @@ pipeline {
             }
             agent any
             steps {
-                powershell '.\\jenkins\\lib\\compilar-fork.ps1 -Pasta C:\\w\\_fork -Ref $env:FORK_REF -Copiar saida\\exe'
+                powershell '.\\jenkins\\lib\\compilar-fork.ps1 -Pasta C:\\w\\_fork -Ref $env:TAG_FORK -Copiar saida\\exe'
             }
         }
         stage('Pacotes') {
@@ -101,7 +117,7 @@ pipeline {
             steps {
                 powershell '''
                     $light = if ($env:MODO -eq 'completo') { $env:LIGHT } else { '' }
-                    .\\jenkins\\lib\\publicar-atualizador.ps1 -Versao $env:DLL_TAG -Dlls saida\\dll -Light $light -Simular
+                    .\\jenkins\\lib\\publicar-atualizador.ps1 -Versao $env:TAG_DLL -Dlls saida\\dll -Light $light -Simular
                 '''
             }
         }
@@ -115,7 +131,7 @@ pipeline {
                 withCredentials([sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
                     powershell '''
                         $light = if ($env:MODO -eq 'completo') { $env:LIGHT } else { '' }
-                        .\\jenkins\\lib\\publicar-atualizador.ps1 -Versao $env:DLL_TAG -Dlls saida\\dll -Light $light
+                        .\\jenkins\\lib\\publicar-atualizador.ps1 -Versao $env:TAG_DLL -Dlls saida\\dll -Light $light
                     '''
                 }
             }
