@@ -14,7 +14,7 @@ Arquivos trocados (o resto do zip - agente, FFmpeg, videos, runtimes - fica como
                                     NESTE branch - so ela tem o modo headless WECAMP_BROADCASTER)
   cores\pcsx_rearmed_libretro.dll  so com -Core
   agent\agent.ps1, agent\instalar-agente.ps1, start-broadcast.cmd  so com -Agente (os scripts deste branch)
-  midia\youtubeP1P2.png, midia\youtubeP1P4.png  sempre (os modelos do overlay dos nicks)
+  midia\base2.png, base4.png, rotulo-1..4.png  sempre (as pecas do overlay dos nicks)
   BUILD.txt           refeito: versao, data, commits e MD5 dos arquivos trocados
 
 Uso (PowerShell):
@@ -93,8 +93,8 @@ if ($Agente) {
     # O tamanho, a taxa e o preset da live (960x720, 4000k, ultrafast) ficam nele.
     $replace['start-broadcast.cmd'] = Assert-File (Join-Path $PSScriptRoot 'start-broadcast.cmd') 'start-broadcast.cmd'
 }
-# Os modelos do overlay dos nicks (agente 2026-12-09): sempre - sem o agente novo, nao fazem nada.
-foreach ($png in Get-ChildItem (Join-Path $PSScriptRoot 'midia') -Filter 'youtube*.png' -ErrorAction SilentlyContinue) {
+# As pecas do overlay dos nicks (agente 2026-12-10): sempre - sem o agente novo, nao fazem nada.
+foreach ($png in Get-ChildItem (Join-Path $PSScriptRoot 'midia') -Filter '*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(base[24]|rotulo-[1-4])\.png$' }) {
     $replace["midia/$($png.Name)"] = $png.FullName
 }
 

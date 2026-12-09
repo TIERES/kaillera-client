@@ -19,7 +19,7 @@
       (someone left, the host's session ended early, cancelled, failed) - then the
       live is ended on YouTube.
     The live's thumbnail is midia\miniatura.jpg.
-  Over the game, the players' nicks (midia\youtubeP1P2.png / youtubeP1P4.png, see New-NickOverlay).
+  Over the game, the players' nicks, following the sides picked in the game (see New-OverlayKit).
   Every hour it also checks the ISO registry (GET /api/broadcaster/isos):
   updated ISOs it holds are downloaded again, and missing ones too
   ("sync_all"), while the disk keeps "min_free_gb" free.
@@ -36,7 +36,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.09'
+$AgentVersion = 'agent-2026.12.10'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -360,82 +360,110 @@ function Stop-Intro($job) {
 
 # --- overlay over the game: the players' nicks ---------------------------------------
 # The site sends the nicks in the room's order ("players": P1, P2... = the numbers over the players
-# in the game). Up to 2 players: midia\youtubeP1P2.png (Walter's model, 2026-12-09); 3 or 4:
-# midia\youtubeP1P4.png (a 2nd bar with P3/P4, made by midia\gerar_modelo_4.py; with 3, P4 stays
-# empty). The PNG is made at its final size - 420 px wide in 960x720, as in Walter's sample - and
-# record_wecamp blends it over the game, centered at the top (WECAMP_STREAM_OVERLAY). More than 4
-# players, no nicks from the site (older site) or no model: no overlay.
+# in the game). The agent makes the pieces (New-OverlayKit) and record_wecamp composes them over the
+# game, centered at the top (WECAMP_STREAM_OVERLAY = the folder): the boxes follow the sides picked
+# at the game's controller select (Walter, 2026-12-10) - before that, and in games without that
+# table, P1/P3 left and P2/P4 right; a player on no side is left out. One player a side: the one-bar
+# model (midia\base2.png = Walter's youtubeP1P2.png without the "P1"/"P2"); two: base4.png (two bars
+# centered on the shield). midia\gerar_modelos.py makes base2/base4/rotulo-1..4 from youtubeP1P2.png
+# (the positions below are repeated there). More than 4 players, no nicks (older site) or a piece
+# missing: no overlay.
 Add-Type -AssemblyName System.Drawing
 
-function New-NickOverlay {
+function New-OverlayKit {
+    # The two bars (base2.png, base4.png) and each player's tag - the number (rotulo-N.png) and the nick in
+    # its box - for every box: pN-R-S.png, R = u (one bar) / a / b (top / bottom bar), S = e (left) / d
+    # (right). All at the final size (420 px wide in 960x720), each tag already in its place.
     param([Parameter(Mandatory)][string[]]$Nicks, [Parameter(Mandatory)][string]$Modelos,
-          [Parameter(Mandatory)][string]$Saida, [int]$LarguraVideo = 960,
+          [Parameter(Mandatory)][string]$Pasta, [int]$LarguraVideo = 960,
           [double]$Proporcao = 0.4375,          # overlay width / video width (420 px in 960)
           [string]$Fonte = 'Segoe UI Semibold', [double]$AlturaTexto = 0.50)
-    $quatro = $Nicks.Count -gt 2
-    # the light boxes of the models (pixels of the original PNG), in the order P1, P2, P3, P4
-    $caixas = @(@(179, 294, 833, 421), @(1341, 294, 1993, 421), @(179, 512, 833, 639), @(1340, 512, 1996, 639))
-    $modelo = Join-Path $Modelos $(if ($quatro) { 'youtubeP1P4.png' } else { 'youtubeP1P2.png' })
-    $visivel = if ($quatro) { @(0, 33, 2172, 691) } else { @(0, 33, 2172, 669) }   # x0, y0, x1, y1 (with the glow)
-    if (-not (Test-Path -LiteralPath $modelo)) { throw "falta o modelo $modelo" }
-
-    $img = [Drawing.Bitmap]::new($modelo)
-    $g = [Drawing.Graphics]::FromImage($img)
-    $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-    $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
-    $cor = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(255, 22, 32, 46))
+    $vis = @(0, 33, 2172, 636)                          # x, y, width, height shown (the same for both models)
+    $barras = [ordered]@{ u = 247; a = 116; b = 334 }   # where each bar starts (base2: u; base4: a, b)
+    $caixa = @{ e = @(179, 833); d = @(1341, 1993) }    # each side's light box; y = bar + 47 .. bar + 174
+    $rotuloX = @{ e = 108; d = 2063 }                   # the number's center; y = bar + 109
+    foreach ($f in @('base2.png', 'base4.png') + @(1..[Math]::Min(4, $Nicks.Count) | ForEach-Object { "rotulo-$_.png" })) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Modelos $f))) { throw "falta $f em $Modelos" }
+    }
+    if (Test-Path -LiteralPath $Pasta) { Remove-Item -LiteralPath $Pasta -Recurse -Force }
+    New-Item -ItemType Directory -Force $Pasta | Out-Null
+    $larg = [int][Math]::Round($LarguraVideo * $Proporcao)
+    $alt = [int][Math]::Round($vis[3] * $larg / $vis[2])
+    $att = [Drawing.Imaging.ImageAttributes]::new()
+    $att.SetWrapMode([Drawing.Drawing2D.WrapMode]::TileFlipXY)
     $fmt = [Drawing.StringFormat]::new([Drawing.StringFormatFlags]::NoWrap)
     $fmt.Alignment = [Drawing.StringAlignment]::Center
     $fmt.LineAlignment = [Drawing.StringAlignment]::Center
     $fmt.Trimming = [Drawing.StringTrimming]::EllipsisCharacter
+    $cor = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(255, 22, 32, 46))
+    # crop what shows and scale down to the final size - the same for the bars and every tag, so they line up
+    $salvar = {
+        param($img, [string]$nome)
+        $out = [Drawing.Bitmap]::new($larg, $alt, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [Drawing.Graphics]::FromImage($out)
+        try {
+            $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+            $g.CompositingQuality = [Drawing.Drawing2D.CompositingQuality]::HighQuality
+            $g.DrawImage($img, [Drawing.Rectangle]::new(0, 0, $larg, $alt), $vis[0], $vis[1], $vis[2], $vis[3],
+                [Drawing.GraphicsUnit]::Pixel, $att)
+            $out.Save((Join-Path $Pasta $nome), [Drawing.Imaging.ImageFormat]::Png)
+        } finally { $g.Dispose(); $out.Dispose() }
+    }
+    $base2 = [Drawing.Bitmap]::new((Join-Path $Modelos 'base2.png'))
+    $base4 = [Drawing.Bitmap]::new((Join-Path $Modelos 'base4.png'))
     try {
+        & $salvar $base2 'base2.png'
+        & $salvar $base4 'base4.png'
         for ($i = 0; $i -lt [Math]::Min(4, $Nicks.Count); $i++) {
             $nick = ("$($Nicks[$i])" -replace '\s+', ' ').Trim()
-            if (-not $nick) { continue }
-            $c = $caixas[$i]; $w = $c[2] - $c[0]; $h = $c[3] - $c[1]
-            $folga = 28
-            # capitals = $AlturaTexto of the box; a long nick shrinks (down to 60%), then ends in "..."
-            $px = $h * $AlturaTexto / 0.70
-            $f = $null
-            for ($tam = $px; $tam -ge $px * 0.6; $tam -= 2) {
-                if ($f) { $f.Dispose() }
-                $f = [Drawing.Font]::new($Fonte, [single]$tam, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
-                if ($g.MeasureString($nick, $f, [Drawing.PointF]::new(0, 0), $fmt).Width -le $w - 2 * $folga) { break }
-            }
-            $r = [Drawing.RectangleF]::new($c[0] + $folga, $c[1] + 2, $w - 2 * $folga, $h)
-            $g.DrawString($nick, $f, $cor, $r, $fmt)
-            $f.Dispose()
+            $rot = [Drawing.Bitmap]::new((Join-Path $Modelos "rotulo-$($i + 1).png"))
+            try {
+                foreach ($r in $barras.Keys) {
+                    $fonteBase = if ($r -eq 'u') { $base2 } else { $base4 }
+                    $y = $barras[$r]
+                    foreach ($s in 'e', 'd') {
+                        $c = $caixa[$s]; $w = $c[1] - $c[0]; $h = 127
+                        $tag = [Drawing.Bitmap]::new($base2.Width, $base2.Height, [Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+                        $g = [Drawing.Graphics]::FromImage($tag)
+                        try {
+                            $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+                            $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
+                            # the box as its bar has it (opaque: the nick is drawn on the real colors)
+                            $area = [Drawing.Rectangle]::new($c[0] - 4, $y + 43, $w + 8, $h + 9)
+                            $g.DrawImage($fonteBase, $area, $area, [Drawing.GraphicsUnit]::Pixel)
+                            if ($nick) {
+                                # capitals = $AlturaTexto of the box; a long nick shrinks (down to 60%), then ends in "..."
+                                $folga = 28; $px = $h * $AlturaTexto / 0.70; $f = $null
+                                for ($tam = $px; $tam -ge $px * 0.6; $tam -= 2) {
+                                    if ($f) { $f.Dispose() }
+                                    $f = [Drawing.Font]::new($Fonte, [single]$tam, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
+                                    if ($g.MeasureString($nick, $f, [Drawing.PointF]::new(0, 0), $fmt).Width -le $w - 2 * $folga) { break }
+                                }
+                                $g.DrawString($nick, $f, $cor, [Drawing.RectangleF]::new($c[0] + $folga, $y + 49, $w - 2 * $folga, $h), $fmt)
+                                $f.Dispose()
+                            }
+                            # the number, on the bar's navy blue
+                            $g.DrawImage($rot, [int]($rotuloX[$s] - $rot.Width / 2), [int]($y + 109 - $rot.Height / 2), $rot.Width, $rot.Height)
+                        } finally { $g.Dispose() }
+                        try { & $salvar $tag "p$($i + 1)-$r-$s.png" } finally { $tag.Dispose() }
+                    }
+                }
+            } finally { $rot.Dispose() }
         }
-    } finally { $g.Dispose(); $cor.Dispose(); $fmt.Dispose() }
-
-    # crop what shows and scale down to the final size
-    $larg = [int][Math]::Round($LarguraVideo * $Proporcao)
-    $esc = $larg / ($visivel[2] - $visivel[0])
-    $alt = [int][Math]::Round(($visivel[3] - $visivel[1]) * $esc)
-    $out = [Drawing.Bitmap]::new($larg, $alt, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [Drawing.Graphics]::FromImage($out)
-    $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-    $g.CompositingQuality = [Drawing.Drawing2D.CompositingQuality]::HighQuality
-    $att = [Drawing.Imaging.ImageAttributes]::new()
-    $att.SetWrapMode([Drawing.Drawing2D.WrapMode]::TileFlipXY)
-    try {
-        $g.DrawImage($img, [Drawing.Rectangle]::new(0, 0, $larg, $alt),
-            $visivel[0], $visivel[1], $visivel[2] - $visivel[0], $visivel[3] - $visivel[1], [Drawing.GraphicsUnit]::Pixel, $att)
-        $out.Save($Saida, [Drawing.Imaging.ImageFormat]::Png)
-    } finally { $g.Dispose(); $att.Dispose(); $out.Dispose(); $img.Dispose() }
-    return $Saida
+    } finally { $base2.Dispose(); $base4.Dispose(); $att.Dispose(); $fmt.Dispose(); $cor.Dispose() }
+    return $Pasta
 }
 
 function New-JobOverlay($job) {
     # '' = no overlay (the stream goes on without it).
     $nicks = @($job.info.players | ForEach-Object { ("$_" -replace '\s+', ' ').Trim() } | Where-Object { $_ })
     if ($nicks.Count -lt 1 -or $nicks.Count -gt 4) { return '' }
-    $out = Join-Path $RunDir "job-$($job.id)-overlay.png"
+    $out = Join-Path $RunDir "job-$($job.id)-overlay"
     try {
         $width = 960
         if ($StreamSize -match '^(\d+)x\d+$') { $width = [int]$Matches[1] }
-        New-NickOverlay -Nicks $nicks -Modelos $MediaDir -Saida $out -LarguraVideo $width | Out-Null
+        New-OverlayKit -Nicks $nicks -Modelos $MediaDir -Pasta $out -LarguraVideo $width | Out-Null
         return $out
     } catch {
         Write-Log "Aviso: trabalho $($job.id) sem o overlay dos nicks: $($_.Exception.Message)"
@@ -623,7 +651,8 @@ function Start-Job2($a) {
     $job.control = Join-Path $RunDir "job-$id.ctl"
     $job.intro_pidfile = Join-Path $RunDir "job-$id.intro"
     $job.log = Join-Path $LogDir "retroarch-job-$id.log"
-    Remove-Item -LiteralPath $job.control, $job.intro_pidfile, (Join-Path $RunDir "job-$id-overlay.png") -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $job.control, $job.intro_pidfile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $RunDir "job-$id-overlay"), (Join-Path $RunDir "job-$id-overlay.png") -Recurse -Force -ErrorAction SilentlyContinue
     if ($null -ne $a.stop_frame) {
         # Reprise (partida encerrada): o fim ja vem no inicio.
         Set-Content -LiteralPath $job.control -Value "stop_frame=$($a.stop_frame)" -Encoding ASCII
@@ -714,7 +743,7 @@ function Step-Job($job) {
         }
         if ($job.proc.HasExited) {
             Stop-Intro $job
-            if ($job.overlay) { Remove-Item -LiteralPath $job.overlay -Force -ErrorAction SilentlyContinue }
+            if ($job.overlay) { Remove-Item -LiteralPath $job.overlay -Recurse -Force -ErrorAction SilentlyContinue }
             $tail = Get-LogTail $job.log
             $final = 'ended'
             if ($tail -notmatch 'stream finished|session ended|reached stop frame') {

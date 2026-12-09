@@ -134,24 +134,35 @@ já com a versão nova.
 
 Para trocar um vídeo, substitua o arquivo em `midia\` com o mesmo nome.
 
-### Overlay dos nicks (desde 2026-12-09)
+### Overlay dos nicks (desde 2026-12-09; lados do jogo desde 2026-12-10)
 
 Por cima do jogo, no alto e no centro, vai a faixa do WE Camp com os nicks.
 
-- **Modelos (`midia\`, também em `tools\broadcaster\midia\` neste branch):**
-  - `youtubeP1P2.png`: até 2 jogadores (o modelo do Walter);
-  - `youtubeP1P4.png`: 3 ou 4 jogadores, com uma 2ª barra (P3 e P4). Com 3, o P4 fica vazio.
-    É gerado pelo `gerar_modelo_4.py` a partir do de 2. Se o de 2 mudar, gere de novo:
-    `python gerar_modelo_4.py youtubeP1P2.png youtubeP1P4.png`.
-- **Os nicks** vêm do site (`players` no trabalho), na ordem da sala: P1, P2... são os
-  números em cima dos jogadores no jogo, não o lado do campo.
-- **O agente** (`New-NickOverlay`) escreve os nicks nas caixas e grava
-  `run\job-<id>-overlay.png` já no tamanho final (420 px de largura em 960x720).
-  Nick comprido diminui e, se ainda não couber, termina em "...".
-- **O fork** (`WECAMP_STREAM_OVERLAY`) manda o ffmpeg pôr a imagem por cima do jogo. Os
-  vídeos de espera e de encerramento ficam sem ela.
+- **Quem fica em cada caixa:** as caixas acompanham os lados escolhidos na tela de
+  controles do jogo (pedido do Walter, 2026-12-10).
+  - Esquerda: quem escolheu o lado esquerdo (o time da esquerda no placar); direita: o
+    lado direito. Cada nick com o número do jogador (P1 a P4), o mesmo dos marcadores em
+    cima dos jogadores no jogo.
+  - Antes da escolha (menus), e nos jogos sem a tabela de controles (WE3, outros): a ordem
+    da sala, P1/P3 à esquerda e P2/P4 à direita.
+  - Quem não escolheu lado fica de fora. Um por lado: a faixa de uma barra; dois: a de
+    duas barras (caixa sem jogador fica vazia, sem número).
+- **Peças (`midia\`, também em `tools\broadcaster\midia\` neste branch):**
+  - `youtubeP1P2.png`: o modelo do Walter (a fonte das outras);
+  - `base2.png`: ele sem os números; `base4.png`: duas barras centralizadas no escudo;
+  - `rotulo-1..4.png`: os números (P1 e P2 recortados do modelo, P3 e P4 escritos igual).
+  - Se o modelo mudar: `python gerar_modelos.py youtubeP1P2.png .` (as posições das
+    barras, caixas e números estão repetidas no `agent.ps1`).
+- **Os nicks** vêm do site (`players` no trabalho), na ordem da sala.
+- **O agente** (`New-OverlayKit`) monta `run\job-<id>-overlay\`: as duas faixas e, de
+  cada jogador, a etiqueta (número + nick) para cada caixa, já no tamanho final (420 px
+  de largura em 960x720). Nick comprido diminui e, se ainda não couber, termina em "...".
+- **O fork** (`WECAMP_STREAM_OVERLAY` = essa pasta) lê a tabela de controles na memória
+  do jogo a cada quadro (`kailleraSyncPadSides`) e monta o overlay ele mesmo; o log do
+  RetroArch mostra cada troca (`[WE Camp]: overlay: esquerda P2, direita P1`). Os vídeos
+  de espera e de encerramento ficam sem ele.
 - **Sem overlay, o jogo vai normalmente:** mais de 4 jogadores, site sem `players`,
-  modelo faltando ou arquivo não encontrado.
+  peça faltando.
 
 ## Pasta na máquina (`C:\broadcaster`)
 
@@ -192,7 +203,7 @@ Para cada versão nova do broadcaster:
    - a versão padrão é a data (`aaaa.MM.dd`, depois `-2`, `-3`...) ou `-Versao`;
    - `-Core <dll>` troca o core;
    - `-Agente` troca `agent\` pelos scripts deste branch (confira antes se não são mais velhos que os do zip);
-   - os modelos do overlay (`tools\broadcaster\midia\*.png`) vão sempre para `midia\`;
+   - as peças do overlay (`tools\broadcaster\midia\base2/base4/rotulo-*.png`) vão sempre para `midia\`;
    - ele recusa um exe ou uma DLL que não sejam do build do broadcaster
      (procura `WECAMP_STREAM_URL` no exe e `WECAMP_BROADCASTER` na DLL).
 3. Envie o zip em `/admin/transmissoes`, em **Pacote do broadcaster**.
