@@ -3,7 +3,9 @@
 A Jenkins roda no notebook do broadcaster (Windows, serviço `jenkins`, usuário local `.\jenkins`,
 prioridade abaixo do normal). Ela compila o `retroarch.exe` do fork e o `kailleraclient.dll`, monta os
 pacotes do RetroArch TIERES e do broadcaster e publica no archive.org, no atualizador e no site.
-Acesso: túnel SSH até o notebook e `http://localhost:8080`.
+Acesso: https://jenkins.wgs.dev.br (senha extra do Caddy e depois o login da Jenkins; veja
+"Acesso pela internet"). Na rede de casa também funciona o túnel SSH até o notebook e
+`http://localhost:8080`.
 
 Toda etapa que compila espera acabar qualquer transmissão (`retroarch`/`ffmpeg` rodando no notebook),
 e o envio ao archive.org também (usa o mesmo upload da internet das lives).
@@ -62,6 +64,40 @@ A Jenkins entra como `deploy`, um usuário sem shell. A chave dele só roda `/us
 Instalação/atualização (como root no kaillera, com os arquivos de `servidor/` numa pasta):
 `bash criar-usuario-deploy.sh ["<chave pública>"]`. Rode de novo quando mudar algum arquivo de
 `servidor/` ou os `publish_*.sh` do wg-camp. Auditoria: `journalctl -t wecamp-deploy`.
+
+## Acesso pela internet (jenkins.wgs.dev.br)
+
+O notebook fica atrás do roteador, então é ele que abre a conexão: o serviço `jenkins-tunel`
+(WinSW, roda como LOCAL SERVICE) mantém um `ssh -R` até o kaillera-vin, que expõe a Jenkins em
+`127.0.0.1:18080` de lá. O Caddy do kaillera-vin responde `https://jenkins.wgs.dev.br`
+(certificado Let's Encrypt automático), pede a senha extra e repassa para essa porta.
+
+```
+navegador --https--> Caddy (kaillera-vin) --> 127.0.0.1:18080 ==ssh -R==> notebook 127.0.0.1:8080 (Jenkins)
+```
+
+- Senha extra: usuário `tieres`; o texto fica em `/root/jenkins-senha-extra.txt` no kaillera-vin.
+  Trocar: `ssh kaillera-vin sudo jenkins-senha-extra.sh` (aleatória) ou
+  `ssh -t kaillera-vin sudo jenkins-senha-extra.sh --escolher`. O Caddy apaga o cabeçalho
+  `Authorization` antes de repassar (senão a Jenkins tentaria usar essa senha como login dela),
+  então a API da Jenkins com usuário/token não funciona por esse endereço; use `setup/jenkins-api.ps1`
+  no notebook.
+- Usuário `jenkins-tunel` no kaillera-vin: sem shell, sem terminal, só pode abrir `-R` na porta
+  18080 (`/etc/ssh/sshd_config.d/90-jenkins-tunel.conf` + opções na chave).
+- Se o notebook desligar ou o túnel cair, a página mostra "Jenkins fora do ar". O serviço reconecta
+  sozinho (15 s, 30 s, depois a cada 60 s). Logs: `C:\Jenkins\tunel\logs`.
+- A URL da Jenkins (`unclassified.location.url` no `jenkins.yaml`) é `https://jenkins.wgs.dev.br/`;
+  mude no `jenkins.yaml`, não na tela (o JCasC sobrescreve).
+
+Instalação:
+1. kaillera-vin (root): copiar o binário do Caddy para `/tmp/caddy` (o mesmo da produção) e rodar
+   `servidor/kaillera-vin/instalar-caddy.sh`. Ele cria o serviço `caddy`, libera http/https no
+   firewalld e gera a senha extra se ainda não existir. Na Oracle Cloud, liberar TCP 80 e 443 na
+   Security List. DNS: registro A `jenkins` apontando para o IP do kaillera-vin.
+2. Notebook (administrador): `setup/instalar-tunel-jenkins.ps1`. Cria a chave em
+   `C:\Jenkins\tunel` e o serviço (parado) e mostra a chave pública.
+3. kaillera-vin (root): `criar-usuario-tunel.sh "<chave pública>"` (de `servidor/kaillera-vin/`).
+4. Notebook: `setup/instalar-tunel-jenkins.ps1 -Iniciar`.
 
 ## Notebook
 

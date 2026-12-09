@@ -143,7 +143,7 @@ jenkins:
       allowAnonymousRead: false
 unclassified:
   location:
-    url: "http://localhost:8080/"   # acesso por tunel SSH
+    url: "https://jenkins.wgs.dev.br/"   # publico: Caddy no kaillera-vin + tunel reverso (servico jenkins-tunel)
   timestamper:
     allPipelines: true
 '@ | Set-Content -Encoding ascii "$casc\jenkins.yaml"
