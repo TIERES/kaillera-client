@@ -38,7 +38,11 @@ try {
 
 Invoke-Msys $Pasta @'
 set -e
+# o Makefile.common grava o commit no exe ("Git: xxxxxxx", version_git.c) com "git rev-parse";
+# o MSYS nao enxerga o Git do Windows e, sem ele, o make usaria um git-version.cache velho ou nada
+export PATH="$PATH:/c/Program Files/Git/cmd"
 gcc --version | head -1
+echo "commit no exe: $(git rev-parse --short HEAD)"
 if [ ! -f config.mk ] || [ -n "$(find configure qb -newer config.mk -print -quit)" ]; then
   echo "== ./configure =="
   ./configure > .jenkins-configure.log 2>&1 || { tail -40 .jenkins-configure.log; exit 1; }
