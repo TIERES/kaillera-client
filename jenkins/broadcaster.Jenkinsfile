@@ -37,8 +37,10 @@ pipeline {
         stage('Pacote') {
             agent any
             steps {
+                // o exe vai direto da pasta do fork: o atualizar-pacote escreve no BUILD.txt o commit do
+                // repositorio dois niveis acima do exe (com saida\exe era o commit deste Jenkinsfile)
                 powershell '''
-                    $a = @{ Kc = 'C:\\w\\_kc-broadcaster'; Exe = 'saida\\exe\\retroarch.exe'; Dll = 'saida\\dll\\kailleraclient-x64.dll'; Saida = 'saida\\broadcaster' }
+                    $a = @{ Kc = 'C:\\w\\_kc-broadcaster'; Exe = 'C:\\w\\_fork-broadcaster\\out\\retroarch.exe'; Dll = 'saida\\dll\\kailleraclient-x64.dll'; Saida = 'saida\\broadcaster' }
                     if ($env:VERSAO) { $a.Versao = $env:VERSAO }
                     if ($env:AGENTE -eq 'true') { $a.Agente = $true }
                     .\\jenkins\\lib\\montar-broadcaster.ps1 @a

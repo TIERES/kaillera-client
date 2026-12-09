@@ -3,8 +3,9 @@ Gera o zip de uma versao nova do WE Camp Broadcaster com o tools\broadcaster\atu
 do proprio branch feature/wecamp-broadcaster (baixa o broadcaster.zip atual do archive.org e troca
 retroarch.exe e kailleraclient.dll; com -Agente, tambem os scripts do agente) e passa o Defender.
 
-  montar-broadcaster.ps1 -Kc C:\w\_kc-broadcaster -Exe saida\exe\retroarch.exe -Dll saida\dll\kailleraclient-x64.dll `
-                         -Saida saida\broadcaster [-Versao 2026.12.09] [-Agente]
+  montar-broadcaster.ps1 -Kc C:\w\_kc-broadcaster -Exe C:\w\_fork-broadcaster\out\retroarch.exe `
+                         -Dll saida\dll\kailleraclient-x64.dll -Saida saida\broadcaster [-Versao 2026.12.09] [-Agente]
+O -Exe fica na pasta do fork (out\retroarch.exe): o BUILD.txt leva o commit do git dois niveis acima dele.
 Resultado em <Saida>\broadcaster.json.
 #>
 param(
