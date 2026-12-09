@@ -39,7 +39,10 @@ try {
         $saida = Invoke-Nativo { cmd.exe /d /c 'build.bat < NUL' }
         $saida | Where-Object { $_ -match 'error|warning C|->|Version|Found MSBuild|Toolset' } | Select-Object -Last 15 | ForEach-Object { Write-Host "  $_" }
         $dll = Join-Path $Pasta 'x64\Release\kailleraclient.dll'
-        if (-not (Test-Path $dll) -or (Get-Item $dll).LastWriteTime -lt (Get-Date).AddMinutes(-30)) { throw 'o build.bat nao gerou x64\Release\kailleraclient.dll' }
+        # sem mudanca no codigo o MSBuild nao regrava a DLL: vale a versao gravada nela (= o commit)
+        if (-not (Test-Path $dll)) { throw 'o build.bat nao gerou x64\Release\kailleraclient.dll' }
+        $v = Get-VersaoDll $dll
+        if ($v -ne $rev) { throw "a DLL diz '$v', mas o commit compilado e $rev (o build.bat falhou?)" }
         if (-not (Test-Marcador $dll 'WECAMP_BROADCASTER')) { throw 'a DLL nao tem WECAMP_BROADCASTER (branch errado?)' }
         Copy-Item $dll (Join-Path $Copiar 'kailleraclient-x64.dll') -Force
     } else {
