@@ -203,13 +203,16 @@ function Test-MesmoConteudo([hashtable]$a, [hashtable]$b) {
 
 function Invoke-Defender([string]$caminho) {
     $mp = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
-    if (-not (Test-Path $mp)) { Write-Warning 'MpCmdRun.exe nao encontrado; Defender nao rodou'; return }
-    $saida = Invoke-Nativo { & $mp -Scan -ScanType 3 -File $caminho -DisableRemediation }
+    if (-not (Test-Path $mp)) { throw 'MpCmdRun.exe nao encontrado: o Defender nao rodou' }
+    $abs = (Resolve-Path -LiteralPath $caminho).Path   # o MpCmdRun so aceita caminho absoluto
+    $saida = Invoke-Nativo { & $mp -Scan -ScanType 3 -File $abs -DisableRemediation }
     $codigo = $LASTEXITCODE
     $saida | Where-Object { $_ -match '\S' } | Select-Object -Last 4 | ForEach-Object { Write-Host "  | $_" }
-    if ($codigo -eq 2) { throw "o Windows Defender achou ameaca em $caminho" }
-    if ($codigo -ne 0) { Write-Warning "Defender saiu com codigo $codigo em $caminho (verificacao nao concluida)" }
-    else { Write-Host "  Defender: nada encontrado em $caminho" }
+    $texto = $saida -join "`n"
+    # o codigo 2 vale tanto para "achou ameaca" quanto para erro: decide pelo texto
+    if ($texto -match 'found no threats') { Write-Host "  Defender: nada encontrado em $abs"; return }
+    if ($texto -match 'found (\d+) threat') { throw "o Windows Defender achou $($Matches[1]) ameaca(s) em $abs" }
+    throw "o Windows Defender nao concluiu a verificacao de $abs (codigo $codigo); veja as linhas acima"
 }
 
 function Save-Texto([string]$p, [string]$texto) {
