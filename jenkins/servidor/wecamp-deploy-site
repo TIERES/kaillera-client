@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Deploy do site wg-camp (TIERES/wg-camp) no servidor kaillera, a partir de um commit do GitHub.
+
+Chamado pelo wecamp-deploy-gate via sudo (usuario deploy da Jenkins). Instalado por
+criar-usuario-deploy.sh - nao editar a copia de /usr/local/sbin.
+
+  wecamp-deploy-site estado
+  wecamp-deploy-site <sha40> simular            mostra o que mudaria; nao mexe em nada
+  wecamp-deploy-site <sha40> aplicar [forcar]   backup + copia + HUP + teste das paginas;
+                                                se o teste falhar, desfaz sozinho
+
+O codigo vem do proprio GitHub (codeload), nunca da Jenkins: ela so escolhe o commit.
+Segue o roteiro dos deploys manuais: so app/, deploy/ e os arquivos da raiz (nunca tests/,
+vendor/, instance/, storage/); backup dos arquivos trocados + banco em
+backup-<data>-jenkins-<commit>; dono arena17; HUP sem derrubar o site.
+
+Saidas: 0 ok | 2 uso | 3 ocupado (envio ao archive.org em andamento; tente depois) |
+        4 recusado (servidor alterado a mao, requirements.txt, erro de sintaxe) | 6 desfeito
+"""
+import ast
+import fcntl
+import io
+import json
+import os
+import pwd
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+APP = Path("/opt/arena17-downloads")
+DB = APP / "instance" / "arena17.db"
+MARCA = APP / ".deploy-commit"
+SITE = "https://we2002.wgs.dev.br"
+REPO = "TIERES/wg-camp"
+SERVICO = "arena17-downloads"
+RAIZ = {"wsgi.py", "create_admin.py", "requirements.txt", "README.md"}
+PASTAS = ("app/", "deploy/")
+PAGINAS = ["/", "/ao-vivo", "/torneios/"]
+TABELAS_ARCHIVE = ("files", "tournament_isos", "catalog_isos", "catalog_iso_revisions")
+STALE = timedelta(hours=3)   # o mesmo prazo do site para um envio parado
+
+
+def log(msg):
+    print(msg, flush=True)
+    subprocess.run(["logger", "-t", "wecamp-deploy", "--", msg[:900]], check=False)
+
+
+def sair(codigo, msg):
+    log(msg)
+    sys.exit(codigo)
+
+
+def do_deploy(nome):
+    nome = nome.replace("\\", "/")
+    if "__pycache__" in nome or nome.endswith(".pyc"):
+        return False
+    return nome in RAIZ or nome.startswith(PASTAS)
+
+
+def normal(dados):
+    # O servidor tem arquivos CRLF (vieram do Windows) e o GitHub tem LF: compara sem o CR.
+    return dados if b"\0" in dados else dados.replace(b"\r\n", b"\n")
+
+
+def baixar(sha):
+    url = f"https://codeload.github.com/{REPO}/tar.gz/{sha}"
+    with urllib.request.urlopen(url, timeout=180) as r:
+        dados = r.read()
+    arquivos = {}
+    with tarfile.open(fileobj=io.BytesIO(dados), mode="r:gz") as tar:
+        for m in tar.getmembers():
+            if not m.isfile() or "/" not in m.name:
+                continue
+            nome = m.name.split("/", 1)[1]
+            if ".." in nome.split("/") or nome.startswith("/"):
+                sair(4, f"caminho invalido no tar do GitHub: {m.name}")
+            if do_deploy(nome):
+                arquivos[nome] = tar.extractfile(m).read()
+    if "wsgi.py" not in arquivos or not any(n.startswith("app/") for n in arquivos):
+        sair(4, f"o commit {sha} nao parece o wg-camp (sem wsgi.py/app)")
+    return arquivos
+
+
+def arquivos_servidor():
+    saida = {}
+    for nome in RAIZ:
+        if (APP / nome).is_file():
+            saida[nome] = APP / nome
+    for pasta in PASTAS:
+        for p in (APP / pasta).rglob("*"):
+            if p.is_file():
+                nome = p.relative_to(APP).as_posix()
+                if do_deploy(nome):
+                    saida[nome] = p
+    return saida
+
+
+def ler_db():
+    return sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
+
+
+def envios_em_andamento():
+    ocupados = []
+    try:
+        con = ler_db()
+        try:
+            for tabela in TABELAS_ARCHIVE:
+                try:
+                    n = con.execute(f"SELECT COUNT(*) FROM {tabela} WHERE archive_status IN ('uploading','verifying')").fetchone()[0]
+                except sqlite3.OperationalError:
+                    continue
+                if n:
+                    ocupados.append(f"{tabela}: {n} envio(s) ao archive.org em andamento")
+            row = con.execute("SELECT value FROM site_settings WHERE key='broadcast_package_upload'").fetchone()
+            if row and row[0]:
+                st = json.loads(row[0])
+                if st.get("state") in ("sending", "verifying") and st.get("updated_at"):
+                    if datetime.now(timezone.utc) - datetime.fromisoformat(st["updated_at"]) < STALE:
+                        ocupados.append(f"pacote do broadcaster sendo enviado ({st.get('version')})")
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        ocupados.append(f"nao consegui ler o banco: {e}")
+    return ocupados
+
+
+def checar_sintaxe(novos):
+    erros = []
+    sys.path.insert(0, str(APP / "vendor"))
+    try:
+        from jinja2 import Environment
+        jinja = Environment()
+    except Exception:
+        jinja = None
+    for nome, dados in novos.items():
+        texto = normal(dados).decode("utf-8", errors="replace")
+        try:
+            if nome.endswith(".py"):
+                ast.parse(texto, filename=nome)
+            elif jinja and nome.startswith("app/templates/") and nome.endswith(".html"):
+                jinja.parse(texto)
+        except SyntaxError as e:
+            erros.append(f"{nome}:{e.lineno}: {e.msg}")
+        except Exception as e:
+            erros.append(f"{nome}: {e}")
+    return erros, jinja is not None
+
+
+def arena17():
+    u = pwd.getpwnam("arena17")
+    return u.pw_uid, u.pw_gid
+
+
+def instalar(nome, dados, uid, gid):
+    alvo = APP / nome
+    pai = alvo.parent
+    faltando = []
+    p = pai
+    while not p.exists():
+        faltando.append(p)
+        p = p.parent
+    for d in reversed(faltando):
+        d.mkdir(mode=0o755)
+        os.chown(d, uid, gid)
+    tmp = pai / f".{alvo.name}.jenkins-novo"
+    tmp.write_bytes(dados)
+    os.chown(tmp, uid, gid)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, alvo)
+    if nome.endswith(".py"):
+        cache = pai / "__pycache__"
+        if cache.is_dir():
+            for pyc in cache.glob(alvo.stem + ".*.pyc"):
+                pyc.unlink(missing_ok=True)
+
+
+def hup():
+    subprocess.run(["systemctl", "kill", "-s", "HUP", "--kill-whom=main", SERVICO], check=True)
+
+
+def testar_paginas(desde):
+    time.sleep(8)
+    falhas = []
+    for pagina in PAGINAS:
+        codigo = None
+        for _ in range(4):
+            try:
+                req = urllib.request.Request(SITE + pagina, headers={"User-Agent": "wecamp-deploy"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    codigo = r.status
+            except urllib.error.HTTPError as e:
+                codigo = e.code
+            except Exception as e:
+                codigo = str(e)
+            if codigo == 200:
+                break
+            time.sleep(5)
+        log(f"  {pagina}: {codigo}")
+        if codigo != 200:
+            falhas.append(f"{pagina} -> {codigo}")
+    j = subprocess.run(["journalctl", "-u", SERVICO, "--since", f"@{int(desde)}", "-o", "cat", "--no-pager"],
+                       capture_output=True, text=True, check=False).stdout
+    tb = j.count("Traceback")
+    log(f"  tracebacks no journal desde o deploy: {tb}")
+    if tb:
+        falhas.append(f"{tb} traceback(s) no journal")
+    return falhas
+
+
+def estado():
+    log(f"commit no servidor: {MARCA.read_text().strip() if MARCA.exists() else '(nenhum deploy pela Jenkins ainda)'}")
+    oc = envios_em_andamento()
+    log("envios em andamento: " + ("; ".join(oc) if oc else "nenhum"))
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["estado"]:
+        return estado()
+    if len(args) not in (2, 3) or not re.fullmatch(r"[0-9a-f]{40}", args[0]) or args[1] not in ("simular", "aplicar") \
+            or (len(args) == 3 and args[2] != "forcar"):
+        sair(2, "uso: wecamp-deploy-site estado | <sha40> simular|aplicar [forcar]")
+    sha, modo, forcar = args[0], args[1], len(args) == 3
+
+    trava = open("/run/wecamp-deploy-site.lock", "w")
+    try:
+        fcntl.flock(trava, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sair(3, "outro deploy do site esta rodando")
+
+    anterior = MARCA.read_text().strip() if MARCA.exists() else ""
+    log(f"== deploy wg-camp {sha[:7]} ({modo}{', forcar' if forcar else ''}); no servidor: {anterior[:7] or 'desconhecido'} ==")
+    novos = baixar(sha)
+    servidor = arquivos_servidor()
+
+    # 1. o servidor tem mudanca feita a mao (fora do git)? compara com o commit do ultimo deploy
+    a_mao = []
+    if anterior and anterior != sha:
+        velhos = baixar(anterior)
+        for nome, caminho in sorted(servidor.items()):
+            if nome in velhos and normal(caminho.read_bytes()) != normal(velhos[nome]):
+                a_mao.append(nome)
+    elif not anterior:
+        log("aviso: sem commit anterior registrado; nao deu para conferir mudancas feitas a mao no servidor")
+
+    # 2. o que muda
+    alterados = [n for n in sorted(novos) if n in servidor and normal(servidor[n].read_bytes()) != normal(novos[n])]
+    criados = [n for n in sorted(novos) if n not in servidor]
+    sobrando = [n for n in sorted(servidor) if n not in novos]
+    for titulo, lista in (("alterados", alterados), ("novos", criados),
+                          ("so no servidor (nao sao apagados)", sobrando), ("alterados a mao no servidor", a_mao)):
+        log(f"{titulo}: {len(lista)}")
+        for n in lista[:200]:
+            log(f"  {n}")
+
+    # 3. travas
+    recusas = []
+    if a_mao and not forcar:
+        recusas.append("o servidor tem arquivos alterados fora do git (veja acima); use forcar para sobrescrever")
+    if "requirements.txt" in alterados + criados:
+        recusas.append("requirements.txt mudou: o vendor/ do servidor e atualizado a mao, faca isso antes")
+    erros, com_jinja = checar_sintaxe({n: novos[n] for n in alterados + criados})
+    if not com_jinja:
+        log("aviso: jinja2 indisponivel; templates nao conferidos")
+    for e in erros:
+        recusas.append(f"erro de sintaxe: {e}")
+    ocupados = envios_em_andamento()
+
+    if modo == "simular":
+        for r in recusas:
+            log(f"RECUSARIA: {r}")
+        for o in ocupados:
+            log(f"OCUPADO agora: {o}")
+        log("== simulacao: nada foi alterado ==")
+        return
+    if recusas:
+        sair(4, "RECUSADO: " + " | ".join(recusas))
+    if ocupados:
+        sair(3, "OCUPADO: " + " | ".join(ocupados))
+    if not alterados and not criados:
+        MARCA.write_text(sha + "\n")
+        log("nada para copiar; commit registrado")
+        return
+
+    # 4. backup (arquivos que vao mudar + banco) e copia
+    carimbo = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = APP / f"backup-{carimbo}-jenkins-{sha[:7]}"
+    backup.mkdir(mode=0o750)
+    for n in alterados:
+        destino = backup / n
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(servidor[n], destino)
+    (backup / "NOVOS.txt").write_text("".join(f"{n}\n" for n in criados))
+    (backup / "COMMIT.txt").write_text(f"anterior {anterior or '?'}\nnovo {sha}\n")
+    con = ler_db()
+    try:
+        dst = sqlite3.connect(str(backup / "arena17.db"))
+        con.backup(dst)
+        dst.close()
+    finally:
+        con.close()
+    log(f"backup: {backup.name}")
+
+    uid, gid = arena17()
+    inicio = time.time()
+    for n in alterados + criados:
+        instalar(n, novos[n], uid, gid)
+    MARCA.write_text(sha + "\n")
+    log(f"copiados {len(alterados) + len(criados)} arquivo(s); HUP no {SERVICO}")
+    hup()
+    falhas = testar_paginas(inicio)
+    if not falhas:
+        log(f"== deploy {sha[:7]} OK ==")
+        return
+
+    # 5. desfaz
+    log("FALHOU: " + " | ".join(falhas) + " - desfazendo")
+    for n in alterados:
+        instalar(n, (backup / n).read_bytes(), uid, gid)
+    for n in criados:
+        (APP / n).unlink(missing_ok=True)
+    if anterior:
+        MARCA.write_text(anterior + "\n")
+    else:
+        MARCA.unlink(missing_ok=True)
+    inicio = time.time()
+    hup()
+    depois = testar_paginas(inicio)
+    sair(6, "DESFEITO" + ("" if not depois else " (mas o site ainda falha: " + " | ".join(depois) + ")") +
+         f"; backup em {backup.name}")
+
+
+if __name__ == "__main__":
+    main()

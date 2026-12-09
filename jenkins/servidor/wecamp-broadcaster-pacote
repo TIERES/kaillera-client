@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Aponta o "Baixar a ultima versao" do pacote do broadcaster (/admin/transmissoes) para uma
+versao que a Jenkins ja enviou ao archive.org.
+
+Chamado pelo wecamp-deploy-gate via sudo (usuario deploy). Instalado por criar-usuario-deploy.sh.
+
+  wecamp-broadcaster-pacote <versao> <md5> <bytes>
+
+Faz o mesmo final do envio pelo site (app/broadcaster_package.py): so grava o ajuste
+site_settings.broadcast_package depois de o archive.org listar as duas copias
+(broadcaster/WE-Camp-Broadcaster-<versao>.zip e broadcaster/broadcaster.zip) com esse md5 e
+tamanho. A escrita no banco roda como arena17 (o journal do SQLite nao pode ficar do root).
+"""
+import json
+import os
+import pwd
+import re
+import sqlite3
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+DB = "/opt/arena17-downloads/instance/arena17.db"
+ITEM = "one-two-iso"
+LATEST = "broadcaster/broadcaster.zip"
+STALE = timedelta(hours=3)
+
+
+def log(msg):
+    print(msg, flush=True)
+    subprocess.run(["logger", "-t", "wecamp-deploy", "--", msg[:900]], check=False)
+
+
+def now():
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def main():
+    if len(sys.argv) != 4:
+        log("uso: wecamp-broadcaster-pacote <versao> <md5> <bytes>")
+        sys.exit(2)
+    versao, md5, tamanho = sys.argv[1], sys.argv[2].lower(), sys.argv[3]
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,39}", versao) or not re.fullmatch(r"[0-9a-f]{32}", md5) \
+            or not re.fullmatch(r"[0-9]{1,12}", tamanho):
+        log("argumentos invalidos")
+        sys.exit(2)
+    tamanho = int(tamanho)
+    nome = f"broadcaster/WE-Camp-Broadcaster-{versao}.zip"
+
+    with urllib.request.urlopen(f"https://archive.org/metadata/{ITEM}/files", timeout=60) as r:
+        lista = {f["name"]: f for f in json.load(r).get("result", [])}
+    for n in (nome, LATEST):
+        f = lista.get(n)
+        if not f or f.get("md5") != md5 or int(f.get("size", -1)) != tamanho:
+            log(f"o archive.org ainda nao lista {n} com md5 {md5} e {tamanho} bytes "
+                f"(lista: {f.get('md5') if f else 'ausente'} / {f.get('size') if f else '-'}); nada mudou")
+            sys.exit(4)
+
+    url = f"https://archive.org/download/{urllib.parse.quote(ITEM)}/{urllib.parse.quote(nome)}"
+    pacote = json.dumps({"version": versao, "url": url, "at": now(), "size": tamanho, "md5": md5})
+    envio = json.dumps({"state": "done", "progress": 100, "version": versao, "url": url, "updated_at": now()})
+
+    u = pwd.getpwnam("arena17")
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgid(u.pw_gid)
+            os.setuid(u.pw_uid)
+            con = sqlite3.connect(DB, timeout=30)
+            row = con.execute("SELECT value FROM site_settings WHERE key='broadcast_package_upload'").fetchone()
+            st = json.loads(row[0]) if row and row[0] else {}
+            if st.get("state") in ("sending", "verifying") and st.get("updated_at") and \
+                    datetime.now(timezone.utc) - datetime.fromisoformat(st["updated_at"]) < STALE:
+                print(f"o site esta enviando outro pacote ({st.get('version')}); nada mudou", flush=True)
+                os._exit(3)
+            con.execute("INSERT OR REPLACE INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                        ("broadcast_package", pacote, now()))
+            con.execute("INSERT OR REPLACE INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                        ("broadcast_package_upload", envio, now()))
+            con.commit()
+            con.close()
+            os._exit(0)
+        except Exception as e:
+            print(f"erro ao gravar no banco: {e}", flush=True)
+            os._exit(1)
+    _, status = os.waitpid(pid, 0)
+    codigo = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+    if codigo:
+        log(f"broadcaster {versao}: nada mudou (codigo {codigo})")
+        sys.exit(codigo)
+    log(f"broadcaster: 'Baixar a ultima versao' agora aponta para {versao} ({url})")
+
+
+if __name__ == "__main__":
+    main()

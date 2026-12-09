@@ -1,0 +1,141 @@
+<#
+Monta os zips de uma versao nova do RetroArch TIERES a partir do pacote completo publicado:
+
+  1. base = o pacote que o atualizador do site serve hoje (linha "pacote" de /updates/pacote/x64.txt),
+     baixado do archive.org e guardado em C:\Jenkins\cache\pacote-base;
+  2. copia a base para a pasta da versao nova e troca retroarch.exe e kailleraclient.dll
+     (o nucleo continua o da base);
+  3. roda o pkg\tieres\empacotar.ps1 do fork (na mesma revisao do exe): light, completo e graficos;
+  4. confere o light, compara os graficos com os do archive.org (so os que mudaram vao ser enviados),
+     compara a lista de arquivos do completo com a da base e passa o Windows Defender.
+
+  montar-pacote.ps1 -Exe saida\exe\retroarch.exe -Dll saida\dll\kailleraclient-x64.dll -Fork C:\w\_fork `
+                    -Trabalho pacote -Saida saida\pacote
+
+Resultado em <Saida>\pacote.json (lido pelos passos de publicacao) e resumo no log.
+#>
+param(
+    [Parameter(Mandatory)][string]$Exe,
+    [Parameter(Mandatory)][string]$Dll,
+    [Parameter(Mandatory)][string]$Fork,
+    [Parameter(Mandatory)][string]$Trabalho,
+    [Parameter(Mandatory)][string]$Saida,
+    [string]$Cache = 'C:\Jenkins\cache\pacote-base',
+    [switch]$Ensaio
+)
+. "$PSScriptRoot\Comum.ps1"
+
+$Exe = (Resolve-Path $Exe).Path; $Dll = (Resolve-Path $Dll).Path; $Fork = (Resolve-Path $Fork).Path
+$versaoExe = Get-VersaoExe $Exe
+if (-not $versaoExe) { throw "nao achei a versao TIERES no $Exe" }
+$novo = Get-NomePacote $versaoExe
+$empacotar = Join-Path $Fork 'pkg\tieres\empacotar.ps1'
+if (-not (Test-Path $empacotar)) { throw "nao achei $empacotar" }
+
+# ---------- base ----------
+Write-Etapa 'Base: pacote que o site serve hoje'
+$manifesto = (& curl.exe -s -f "$Script:Site/updates/pacote/x64.txt") -join "`n"
+$base = ([regex]::Match($manifesto, "(?m)^pacote\t(.+)$")).Groups[1].Value.Trim()
+if (-not $base) { throw 'o site nao informou o pacote atual (/updates/pacote/x64.txt)' }
+Write-Host "  site: $base   nova versao: $novo"
+if ($base -eq $novo) {
+    if (-not $Ensaio) { throw "o exe e a mesma versao do pacote publicado ($novo): suba a versao do fork (version.all) antes" }
+    Write-Warning "ensaio: o exe e a mesma versao do pacote publicado ($novo); a base e o proprio $novo"
+}
+
+$dirBase = Join-Path $Cache $base
+$pastaBase = Join-Path $dirBase $base
+$nomesBase = Join-Path $dirBase 'nomes.txt'
+if (-not (Test-Path (Join-Path $pastaBase 'retroarch.exe'))) {
+    if (Test-Path $Cache) { Get-ChildItem $Cache -Directory | Where-Object Name -ne $base | Remove-Item -Recurse -Force }
+    if (Test-Path $dirBase) { Remove-Item -Recurse -Force $dirBase }
+    New-Item -ItemType Directory -Force -Path $dirBase | Out-Null
+    $lista = Get-ArchiveArquivos
+    $info = $lista["$base.zip"]
+    if (-not $info) { throw "o archive.org nao tem $base.zip" }
+    $zipBase = Join-Path $dirBase "$base.zip"
+    Write-Host ("  baixando {0}.zip ({1:N0} MB) do archive.org..." -f $base, ($info.size / 1MB))
+    Save-Url "https://archive.org/download/$Script:Item/$base.zip" $zipBase
+    if ((Get-Md5 $zipBase) -ne $info.md5) { throw "md5 do $base.zip baixado nao confere com o archive.org" }
+    [IO.Compression.ZipFile]::ExtractToDirectory($zipBase, $dirBase)
+    Save-Texto $nomesBase ((Get-ZipNomes $zipBase) -join "`n")
+    Remove-Item $zipBase
+    if (-not (Test-Path (Join-Path $pastaBase 'retroarch.exe'))) { throw "o zip base nao tem $base\retroarch.exe" }
+} else {
+    Write-Host "  (base ja estava em $dirBase)"
+}
+
+# ---------- pasta da versao nova ----------
+Write-Etapa "Pasta $novo"
+if (Test-Path $Trabalho) { Remove-Item -Recurse -Force $Trabalho }
+if (Test-Path $Saida) { Remove-Item -Recurse -Force $Saida }
+New-Item -ItemType Directory -Force -Path $Trabalho, $Saida | Out-Null
+$pasta = Join-Path $Trabalho $novo
+$null = Invoke-Nativo { robocopy $pastaBase $pasta /E /COPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP }
+if ($LASTEXITCODE -ge 8) { throw "robocopy da base falhou ($LASTEXITCODE)" }
+$trocas = @()
+foreach ($t in @(@{ Nome = 'retroarch.exe'; De = $Exe }, @{ Nome = 'kailleraclient.dll'; De = $Dll })) {
+    $alvo = Join-Path $pasta $t.Nome
+    $antes = Get-Md5 $alvo
+    Copy-Item $t.De $alvo -Force
+    $trocas += [ordered]@{ arquivo = $t.Nome; antes = $antes; depois = (Get-Md5 $alvo) }
+    Write-Host ("  {0}: {1} -> {2}" -f $t.Nome, $antes, (Get-Md5 $alvo))
+}
+$core = Join-Path $pasta 'cores\pcsx_rearmed_libretro.dll'
+Write-Host "  nucleo (da base): $(Get-Md5 $core)"
+Write-Host "  exe: $versaoExe   dll: $(Get-VersaoDll $Dll)"
+
+# ---------- empacotar.ps1 do fork ----------
+Write-Etapa 'empacotar.ps1'
+& $empacotar -Pasta $pasta -Saida $Saida -Substituir 6>&1 | ForEach-Object { Write-Host "  $_" }
+
+$light = Join-Path $Saida "$novo.light.zip"
+$full = Join-Path $Saida "$novo.zip"
+foreach ($z in $light, $full) { if (-not (Test-Path $z)) { throw "o empacotar.ps1 nao gerou $z" } }
+
+# ---------- conferencias ----------
+Write-Etapa 'Conferencias'
+$lightMd5s = Get-ZipMd5s $light
+$esperado = @('cores/pcsx_rearmed_libretro.dll', 'cores/pcsx_rearmed_libretro.dll.lck', 'kailleraclient.dll', 'retroarch.exe')
+$sobra = @($lightMd5s.Keys | Where-Object { $_ -notin $esperado })
+if ($sobra) { throw "o light tem arquivos a mais: $($sobra -join ', ')" }
+if ($lightMd5s['retroarch.exe'] -ne (Get-Md5 $Exe)) { throw 'o retroarch.exe do light nao e o compilado' }
+if ($lightMd5s['kailleraclient.dll'] -ne (Get-Md5 $Dll)) { throw 'o kailleraclient.dll do light nao e o do Release' }
+Write-Host "  light: $($lightMd5s.Count) arquivos ($($lightMd5s.Keys -join ', '))"
+
+$nomesNovo = Get-ZipNomes $full
+$nomesVelho = if (Test-Path $nomesBase) { @(Get-Content $nomesBase | ForEach-Object { $_ -replace [regex]::Escape("$base/"), "$novo/" }) } else { @() }
+$setNovo = New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]$nomesNovo)
+$setVelho = New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]$nomesVelho)
+$entrou = @($nomesNovo | Where-Object { -not $setVelho.Contains($_) })
+$saiu = @($nomesVelho | Where-Object { -not $setNovo.Contains($_) })
+Write-Host "  completo: $($nomesNovo.Count) entradas (base $($nomesVelho.Count)); novas $($entrou.Count), removidas $($saiu.Count)"
+$entrou | Select-Object -First 20 | ForEach-Object { Write-Host "    + $_" }
+$saiu | Select-Object -First 20 | ForEach-Object { Write-Host "    - $_" }
+
+$lista = Get-ArchiveArquivos
+$graficos = @()
+foreach ($g in Get-ChildItem $Saida -Filter 'RetroArch-TIERES-Graficos-*.zip') {
+    $mudou = $true
+    if ($lista[$g.Name]) {
+        $ref = Join-Path $Trabalho "ref-$($g.Name)"
+        Save-Url "https://archive.org/download/$Script:Item/$($g.Name)" $ref
+        $mudou = -not (Test-MesmoConteudo (Get-ZipMd5s $g.FullName) (Get-ZipMd5s $ref))
+    }
+    Write-Host ("  {0}: {1}" -f $g.Name, $(if ($mudou) { 'MUDOU - vai ser enviado' } else { 'igual ao do archive.org - nao vai ser enviado' }))
+    $graficos += [ordered]@{ nome = $g.Name; arquivo = $g.FullName; md5 = (Get-Md5 $g.FullName); bytes = $g.Length; enviar = $mudou }
+}
+
+Write-Etapa 'Windows Defender'
+Invoke-Defender $Saida
+
+$res = [ordered]@{
+    base = $base; novo = $novo; versao_exe = $versaoExe; versao_dll = (Get-VersaoDll $Dll)
+    light = [ordered]@{ nome = (Split-Path $light -Leaf); arquivo = $light; md5 = (Get-Md5 $light); bytes = (Get-Item $light).Length }
+    completo = [ordered]@{ nome = (Split-Path $full -Leaf); arquivo = $full; md5 = (Get-Md5 $full); bytes = (Get-Item $full).Length }
+    graficos = $graficos; trocas = $trocas
+}
+Save-Texto (Join-Path $Saida 'pacote.json') ($res | ConvertTo-Json -Depth 5)
+Write-Etapa 'Resumo'
+Write-Host ("  {0}  {1:N1} MB  md5 {2}" -f $res.light.nome, ($res.light.bytes / 1MB), $res.light.md5)
+Write-Host ("  {0}  {1:N1} MB  md5 {2}" -f $res.completo.nome, ($res.completo.bytes / 1MB), $res.completo.md5)

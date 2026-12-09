@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Chamado pelo wecamp-deploy-gate via sudo. Copia o staging do deploy para uma pasta do root,
+# confere a versao das DLLs e roda as copias root dos scripts de publicacao do wg-camp.
+# Instalado por criar-usuario-deploy.sh - nao editar a copia de /usr/local/sbin.
+set -euo pipefail
+VERSAO="${1:-}"
+MODO="${2:-}"
+[[ "$VERSAO" =~ ^v[A-Za-z0-9.+_-]+$ ]] || { echo "versao invalida: $VERSAO" >&2; exit 2; }
+[[ "$MODO" == com-pacote || "$MODO" == so-dll ]] || { echo "modo invalido: $MODO" >&2; exit 2; }
+LIB=/usr/local/lib/wecamp-deploy
+TMP=$(mktemp -d /root/wecamp-publicar.XXXXXX)
+trap 'rm -rf "$TMP"' EXIT
+cp -rP /home/deploy/staging/. "$TMP/"
+if find "$TMP" -mindepth 1 ! -type f ! -type d | grep -q .; then
+    echo "o staging tem link ou arquivo especial; nada publicado" >&2; exit 2
+fi
+X64="$TMP/kailleraclient-x64.dll"
+X86="$TMP/kailleraclient-x86.dll"
+for f in "$X64" "$X86"; do
+    [ -f "$f" ] || { echo "falta $(basename "$f") no staging" >&2; exit 2; }
+    v=$(LC_ALL=C grep -aoE 'N02 (v[A-Za-z0-9.+_-]+|dev)' "$f" | head -1 | cut -c5-)
+    [ "$v" = "$VERSAO" ] || { echo "$(basename "$f") diz '$v', nao $VERSAO; nada publicado" >&2; exit 2; }
+done
+if [ "$MODO" = com-pacote ]; then
+    [ -f "$TMP/x64.txt" ] || { echo "falta x64.txt no staging" >&2; exit 2; }
+    mkdir -p "$TMP/pacote-novos"
+    bash "$LIB/publish_pacote.sh" "$TMP/x64.txt" "$TMP/pacote-novos"
+fi
+bash "$LIB/publish_update.sh" "$VERSAO" "$X64" "$X86"
+logger -t wecamp-deploy -- "publicado $VERSAO ($MODO)"

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Forced command da chave da Jenkins (authorized_keys do usuario deploy no kaillera).
+# Instalado por criar-usuario-deploy.sh - nao editar a copia de /usr/local/bin.
+# So aceita os comandos abaixo; qualquer outra coisa e recusada.
+set -euo pipefail
+STAGING=/home/deploy/staging
+cmd="${SSH_ORIGINAL_COMMAND:-ajuda}"
+cli="${SSH_CLIENT:-local}"
+logger -t wecamp-deploy -- "de ${cli%% *}: $cmd"
+read -r -a a <<< "$cmd"
+nome_ok='^(pacote-novos/)?[A-Za-z0-9][A-Za-z0-9._-]*$'
+case "${a[0]:-}" in
+    ajuda)
+        cat <<'AJUDA'
+Comandos aceitos:
+  receber <arquivo>                     grava o stdin em staging/<arquivo> (ou pacote-novos/<sha256>)
+  listar                                lista o staging
+  limpar                                esvazia o staging
+  publicar <versao> com-pacote|so-dll   publish_pacote.sh (com-pacote) + publish_update.sh
+  site estado                           commit do wg-camp no servidor e envios em andamento
+  site <sha40> simular|aplicar [forcar] deploy do wg-camp a partir do GitHub
+  broadcaster <versao> <md5> <bytes>    aponta o pacote do broadcaster para essa versao
+AJUDA
+        ;;
+    receber)
+        if [ "${#a[@]}" -ne 2 ] || ! [[ "${a[1]}" =~ $nome_ok ]]; then echo "nome invalido" >&2; exit 2; fi
+        mkdir -p "$STAGING/pacote-novos"
+        cat > "$STAGING/${a[1]}.parcial"
+        mv -f "$STAGING/${a[1]}.parcial" "$STAGING/${a[1]}"
+        echo "ok ${a[1]} $(stat -c %s "$STAGING/${a[1]}") bytes $(sha256sum "$STAGING/${a[1]}" | cut -d' ' -f1)"
+        ;;
+    listar)
+        cd "$STAGING" && find . -type f -printf '%P\t%s\n' | sort
+        ;;
+    limpar)
+        rm -rf "$STAGING"
+        mkdir -p "$STAGING/pacote-novos"
+        echo "ok"
+        ;;
+    publicar)
+        if [ "${#a[@]}" -ne 3 ]; then echo "uso: publicar <versao> com-pacote|so-dll" >&2; exit 2; fi
+        exec sudo -n /usr/local/sbin/wecamp-publicar "${a[1]}" "${a[2]}"
+        ;;
+    site)
+        if [ "${#a[@]}" -lt 2 ] || [ "${#a[@]}" -gt 4 ]; then echo "uso: site estado | site <sha40> simular|aplicar [forcar]" >&2; exit 2; fi
+        exec sudo -n /usr/local/sbin/wecamp-deploy-site "${a[@]:1}"
+        ;;
+    broadcaster)
+        if [ "${#a[@]}" -ne 4 ]; then echo "uso: broadcaster <versao> <md5> <bytes>" >&2; exit 2; fi
+        exec sudo -n /usr/local/sbin/wecamp-broadcaster-pacote "${a[1]}" "${a[2]}" "${a[3]}"
+        ;;
+    *)
+        echo "comando recusado: ${a[0]:-}" >&2
+        exit 2
+        ;;
+esac
