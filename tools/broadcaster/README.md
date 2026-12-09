@@ -143,8 +143,20 @@ Por cima do jogo, no alto e no centro, vai a faixa do WE Camp com os nicks.
   - Esquerda: quem escolheu o lado esquerdo (o time da esquerda no placar); direita: o
     lado direito. Cada nick com o número do jogador (P1 a P4), o mesmo dos marcadores em
     cima dos jogadores no jogo.
-  - Antes da escolha (menus), e nos jogos sem a tabela de controles (WE3, outros): a ordem
-    da sala, P1/P3 à esquerda e P2/P4 à direita.
+  - Antes da escolha (menus), e nos jogos que não são os 5 jogos base: a ordem da sala,
+    P1/P3 à esquerda e P2/P4 à direita.
+  - A tabela de controles, conferida no krec_harness com o controle 1 escolhendo a direita
+    (2026-12-09), em cada jogo base:
+
+    | Jogo | Onde | Valores |
+    |---|---|---|
+    | Winning Eleven 2002 (e os patches nele) | RAM `0x758D9` (controles 1 a 4) | 0 esquerda, 1 direita, FF nenhum |
+    | Winning Eleven 4 | RAM `0x75469` | igual |
+    | Winning Eleven 2000 U-23 | RAM `0x7541D` | igual |
+    | J.League Winning Eleven 2001 | RAM `0x71325` | igual |
+    | Winning Eleven 3 Final Version | não tem tabela: o modo da Exhibition, no scratchpad `0x2E2` (com o MODE SELECT `0x2E1` = 0) | 1P vs 2P: P1 esq., P2 dir.; 1·2P vs CPU: os dois na esquerda; 1P vs CPU e 1P·CPU vs CPU: só o P1; CPU vs CPU: nada |
+
+    O WE3 só vale dentro da partida (o 1P fica sempre na esquerda; antes, a ordem da sala).
   - Quem não escolheu lado fica de fora. Um por lado: a faixa de uma barra; dois: a de
     duas barras (caixa sem jogador fica vazia, sem número).
 - **Peças (`midia\`, também em `tools\broadcaster\midia\` neste branch):**
