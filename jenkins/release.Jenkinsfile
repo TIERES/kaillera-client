@@ -49,14 +49,20 @@ pipeline {
             }
         }
         stage('retroarch.exe') {
-            when { expression { params.MODO == 'completo' } }
+            when {
+                beforeAgent true
+                expression { params.MODO == 'completo' }
+            }
             agent any
             steps {
                 powershell '.\\jenkins\\lib\\compilar-fork.ps1 -Pasta C:\\w\\_fork -Ref $env:FORK_REF -Copiar saida\\exe'
             }
         }
         stage('Pacotes') {
-            when { expression { params.MODO == 'completo' } }
+            when {
+                beforeAgent true
+                expression { params.MODO == 'completo' }
+            }
             agent any
             steps {
                 powershell '''
@@ -75,13 +81,19 @@ pipeline {
             }
         }
         stage('Aprovar: archive.org') {
-            when { expression { params.MODO == 'completo' && !params.ENSAIO } }
+            when {
+                beforeAgent true
+                expression { params.MODO == 'completo' && !params.ENSAIO }
+            }
             steps {
                 timeout(time: 3, unit: 'DAYS') { input message: env.MSG_ARCHIVE, ok: 'Enviar ao archive.org' }
             }
         }
         stage('archive.org') {
-            when { expression { params.MODO == 'completo' && !params.ENSAIO } }
+            when {
+                beforeAgent true
+                expression { params.MODO == 'completo' && !params.ENSAIO }
+            }
             agent any
             steps {
                 withCredentials([usernamePassword(credentialsId: 'archive-org', usernameVariable: 'IA_ACCESS', passwordVariable: 'IA_SECRET')]) {
@@ -99,7 +111,10 @@ pipeline {
             }
         }
         stage('Aprovar: atualizador') {
-            when { expression { !params.ENSAIO } }
+            when {
+                beforeAgent true
+                expression { !params.ENSAIO }
+            }
             steps {
                 timeout(time: 3, unit: 'DAYS') {
                     input message: "Publicar ${params.DLL_TAG}" + (params.MODO == 'completo' ? " + pacote ${env.PACOTE}" : ' (so o DLL)') +
@@ -109,7 +124,10 @@ pipeline {
             }
         }
         stage('Atualizador') {
-            when { expression { !params.ENSAIO } }
+            when {
+                beforeAgent true
+                expression { !params.ENSAIO }
+            }
             agent any
             steps {
                 withCredentials([sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
@@ -121,7 +139,10 @@ pipeline {
             }
         }
         stage('wg-camp (simulacao)') {
-            when { expression { params.DEPLOY_WECAMP } }
+            when {
+                beforeAgent true
+                expression { params.DEPLOY_WECAMP }
+            }
             agent any
             steps {
                 withCredentials([usernamePassword(credentialsId: 'github-tieres', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN'),
@@ -132,7 +153,10 @@ pipeline {
             }
         }
         stage('Aprovar: wg-camp') {
-            when { expression { params.DEPLOY_WECAMP && !params.ENSAIO } }
+            when {
+                beforeAgent true
+                expression { params.DEPLOY_WECAMP && !params.ENSAIO }
+            }
             steps {
                 timeout(time: 3, unit: 'DAYS') {
                     input message: "Deploy do wg-camp main (${env.WECAMP_COMMIT.substring(0, 7)}) no site? O que muda esta no log da etapa anterior.",
@@ -141,7 +165,10 @@ pipeline {
             }
         }
         stage('wg-camp') {
-            when { expression { params.DEPLOY_WECAMP && !params.ENSAIO } }
+            when {
+                beforeAgent true
+                expression { params.DEPLOY_WECAMP && !params.ENSAIO }
+            }
             agent any
             steps {
                 withCredentials([sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
