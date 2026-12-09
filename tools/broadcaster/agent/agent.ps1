@@ -19,6 +19,7 @@
       (someone left, the host's session ended early, cancelled, failed) - then the
       live is ended on YouTube.
     The live's thumbnail is midia\miniatura.jpg.
+  Over the game, the players' nicks (midia\youtubeP1P2.png / youtubeP1P4.png, see New-NickOverlay).
   Every hour it also checks the ISO registry (GET /api/broadcaster/isos):
   updated ISOs it holds are downloaded again, and missing ones too
   ("sync_all"), while the disk keeps "min_free_gb" free.
@@ -35,7 +36,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.11.29.2'
+$AgentVersion = 'agent-2026.12.09'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -357,6 +358,91 @@ function Stop-Intro($job) {
     Remove-Item -LiteralPath $job.intro_pidfile -Force -ErrorAction SilentlyContinue
 }
 
+# --- overlay over the game: the players' nicks ---------------------------------------
+# The site sends the nicks in the room's order ("players": P1, P2... = the numbers over the players
+# in the game). Up to 2 players: midia\youtubeP1P2.png (Walter's model, 2026-12-09); 3 or 4:
+# midia\youtubeP1P4.png (a 2nd bar with P3/P4, made by midia\gerar_modelo_4.py; with 3, P4 stays
+# empty). The PNG is made at its final size - 420 px wide in 960x720, as in Walter's sample - and
+# record_wecamp blends it over the game, centered at the top (WECAMP_STREAM_OVERLAY). More than 4
+# players, no nicks from the site (older site) or no model: no overlay.
+Add-Type -AssemblyName System.Drawing
+
+function New-NickOverlay {
+    param([Parameter(Mandatory)][string[]]$Nicks, [Parameter(Mandatory)][string]$Modelos,
+          [Parameter(Mandatory)][string]$Saida, [int]$LarguraVideo = 960,
+          [double]$Proporcao = 0.4375,          # overlay width / video width (420 px in 960)
+          [string]$Fonte = 'Segoe UI Semibold', [double]$AlturaTexto = 0.50)
+    $quatro = $Nicks.Count -gt 2
+    # the light boxes of the models (pixels of the original PNG), in the order P1, P2, P3, P4
+    $caixas = @(@(179, 294, 833, 421), @(1341, 294, 1993, 421), @(179, 512, 833, 639), @(1340, 512, 1996, 639))
+    $modelo = Join-Path $Modelos $(if ($quatro) { 'youtubeP1P4.png' } else { 'youtubeP1P2.png' })
+    $visivel = if ($quatro) { @(0, 33, 2172, 691) } else { @(0, 33, 2172, 669) }   # x0, y0, x1, y1 (with the glow)
+    if (-not (Test-Path -LiteralPath $modelo)) { throw "falta o modelo $modelo" }
+
+    $img = [Drawing.Bitmap]::new($modelo)
+    $g = [Drawing.Graphics]::FromImage($img)
+    $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
+    $cor = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(255, 22, 32, 46))
+    $fmt = [Drawing.StringFormat]::new([Drawing.StringFormatFlags]::NoWrap)
+    $fmt.Alignment = [Drawing.StringAlignment]::Center
+    $fmt.LineAlignment = [Drawing.StringAlignment]::Center
+    $fmt.Trimming = [Drawing.StringTrimming]::EllipsisCharacter
+    try {
+        for ($i = 0; $i -lt [Math]::Min(4, $Nicks.Count); $i++) {
+            $nick = ("$($Nicks[$i])" -replace '\s+', ' ').Trim()
+            if (-not $nick) { continue }
+            $c = $caixas[$i]; $w = $c[2] - $c[0]; $h = $c[3] - $c[1]
+            $folga = 28
+            # capitals = $AlturaTexto of the box; a long nick shrinks (down to 60%), then ends in "..."
+            $px = $h * $AlturaTexto / 0.70
+            $f = $null
+            for ($tam = $px; $tam -ge $px * 0.6; $tam -= 2) {
+                if ($f) { $f.Dispose() }
+                $f = [Drawing.Font]::new($Fonte, [single]$tam, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
+                if ($g.MeasureString($nick, $f, [Drawing.PointF]::new(0, 0), $fmt).Width -le $w - 2 * $folga) { break }
+            }
+            $r = [Drawing.RectangleF]::new($c[0] + $folga, $c[1] + 2, $w - 2 * $folga, $h)
+            $g.DrawString($nick, $f, $cor, $r, $fmt)
+            $f.Dispose()
+        }
+    } finally { $g.Dispose(); $cor.Dispose(); $fmt.Dispose() }
+
+    # crop what shows and scale down to the final size
+    $larg = [int][Math]::Round($LarguraVideo * $Proporcao)
+    $esc = $larg / ($visivel[2] - $visivel[0])
+    $alt = [int][Math]::Round(($visivel[3] - $visivel[1]) * $esc)
+    $out = [Drawing.Bitmap]::new($larg, $alt, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($out)
+    $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.CompositingQuality = [Drawing.Drawing2D.CompositingQuality]::HighQuality
+    $att = [Drawing.Imaging.ImageAttributes]::new()
+    $att.SetWrapMode([Drawing.Drawing2D.WrapMode]::TileFlipXY)
+    try {
+        $g.DrawImage($img, [Drawing.Rectangle]::new(0, 0, $larg, $alt),
+            $visivel[0], $visivel[1], $visivel[2] - $visivel[0], $visivel[3] - $visivel[1], [Drawing.GraphicsUnit]::Pixel, $att)
+        $out.Save($Saida, [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $g.Dispose(); $att.Dispose(); $out.Dispose(); $img.Dispose() }
+    return $Saida
+}
+
+function New-JobOverlay($job) {
+    # '' = no overlay (the stream goes on without it).
+    $nicks = @($job.info.players | ForEach-Object { ("$_" -replace '\s+', ' ').Trim() } | Where-Object { $_ })
+    if ($nicks.Count -lt 1 -or $nicks.Count -gt 4) { return '' }
+    $out = Join-Path $RunDir "job-$($job.id)-overlay.png"
+    try {
+        $width = 960
+        if ($StreamSize -match '^(\d+)x\d+$') { $width = [int]$Matches[1] }
+        New-NickOverlay -Nicks $nicks -Modelos $MediaDir -Saida $out -LarguraVideo $width | Out-Null
+        return $out
+    } catch {
+        Write-Log "Aviso: trabalho $($job.id) sem o overlay dos nicks: $($_.Exception.Message)"
+        return ''
+    }
+}
+
 # --- ISOs -------------------------------------------------------------------------
 $IndexPath = Join-Path $StateDir 'isos.json'
 $DownloadDir = Join-Path $GamesDir '.baixando'
@@ -537,7 +623,7 @@ function Start-Job2($a) {
     $job.control = Join-Path $RunDir "job-$id.ctl"
     $job.intro_pidfile = Join-Path $RunDir "job-$id.intro"
     $job.log = Join-Path $LogDir "retroarch-job-$id.log"
-    Remove-Item -LiteralPath $job.control, $job.intro_pidfile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $job.control, $job.intro_pidfile, (Join-Path $RunDir "job-$id-overlay.png") -Force -ErrorAction SilentlyContinue
     if ($null -ne $a.stop_frame) {
         # Reprise (partida encerrada): o fim ja vem no inicio.
         Set-Content -LiteralPath $job.control -Value "stop_frame=$($a.stop_frame)" -Encoding ASCII
@@ -579,6 +665,8 @@ function Step-Job($job) {
             $env:WECAMP_CONTROL_FILE = $job.control
             $env:WECAMP_LOG_NAME = "job-$($job.id)"
             $env:WECAMP_STREAM_SIZE = $StreamSize   # the same size as the videos around the game
+            $job.overlay = New-JobOverlay $job       # the players' nicks over the game
+            if ($job.overlay) { $env:WECAMP_STREAM_OVERLAY = $job.overlay }
             if ($useWrapper) {
                 $env:WECAMP_FFMPEG = $GameFfmpeg
                 $env:WECAMP_FFMPEG_REAL = $FfmpegExe
@@ -590,10 +678,10 @@ function Step-Job($job) {
                     -ArgumentList '/c', 'start-broadcast.cmd', $job.info.session_id, "`"$rel`"", $job.rtmp
             } finally {
                 Remove-Item Env:WECAMP_BROADCAST_FROM_FRAME, Env:WECAMP_BROADCAST_CHECKPOINT, Env:WECAMP_CONTROL_FILE, Env:WECAMP_LOG_NAME, Env:WECAMP_STREAM_SIZE, Env:WECAMP_FFMPEG,
-                    Env:WECAMP_FFMPEG_REAL, Env:WECAMP_INTRO_PIDFILE -ErrorAction SilentlyContinue
+                    Env:WECAMP_FFMPEG_REAL, Env:WECAMP_INTRO_PIDFILE, Env:WECAMP_STREAM_OVERLAY -ErrorAction SilentlyContinue
             }
             $job.state = 'running'; $job.started = Get-Date
-            Write-Log "Trabalho $($job.id): broadcaster iniciado (a partir do quadro $($job.info.start_frame)$(if ($checkpoint) { ', pelo state save do host' }))."
+            Write-Log "Trabalho $($job.id): broadcaster iniciado (a partir do quadro $($job.info.start_frame)$(if ($checkpoint) { ', pelo state save do host' })$(if ($job.overlay) { ', com os nicks no video' }))."
         } catch {
             $job.state = 'failed'; $job.error = $_.Exception.Message
             Write-Log "Trabalho $($job.id) falhou ao preparar: $($job.error)"
@@ -626,6 +714,7 @@ function Step-Job($job) {
         }
         if ($job.proc.HasExited) {
             Stop-Intro $job
+            if ($job.overlay) { Remove-Item -LiteralPath $job.overlay -Force -ErrorAction SilentlyContinue }
             $tail = Get-LogTail $job.log
             $final = 'ended'
             if ($tail -notmatch 'stream finished|session ended|reached stop frame') {

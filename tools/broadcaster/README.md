@@ -134,6 +134,25 @@ já com a versão nova.
 
 Para trocar um vídeo, substitua o arquivo em `midia\` com o mesmo nome.
 
+### Overlay dos nicks (desde 2026-12-09)
+
+Por cima do jogo, no alto e no centro, vai a faixa do WE Camp com os nicks.
+
+- **Modelos (`midia\`, também em `tools\broadcaster\midia\` neste branch):**
+  - `youtubeP1P2.png`: até 2 jogadores (o modelo do Walter);
+  - `youtubeP1P4.png`: 3 ou 4 jogadores, com uma 2ª barra (P3 e P4). Com 3, o P4 fica vazio.
+    É gerado pelo `gerar_modelo_4.py` a partir do de 2. Se o de 2 mudar, gere de novo:
+    `python gerar_modelo_4.py youtubeP1P2.png youtubeP1P4.png`.
+- **Os nicks** vêm do site (`players` no trabalho), na ordem da sala: P1, P2... são os
+  números em cima dos jogadores no jogo, não o lado do campo.
+- **O agente** (`New-NickOverlay`) escreve os nicks nas caixas e grava
+  `run\job-<id>-overlay.png` já no tamanho final (420 px de largura em 960x720).
+  Nick comprido diminui e, se ainda não couber, termina em "...".
+- **O fork** (`WECAMP_STREAM_OVERLAY`) manda o ffmpeg pôr a imagem por cima do jogo. Os
+  vídeos de espera e de encerramento ficam sem ela.
+- **Sem overlay, o jogo vai normalmente:** mais de 4 jogadores, site sem `players`,
+  modelo faltando ou arquivo não encontrado.
+
 ## Pasta na máquina (`C:\broadcaster`)
 
 | Arquivo | Origem |
@@ -173,6 +192,7 @@ Para cada versão nova do broadcaster:
    - a versão padrão é a data (`aaaa.MM.dd`, depois `-2`, `-3`...) ou `-Versao`;
    - `-Core <dll>` troca o core;
    - `-Agente` troca `agent\` pelos scripts deste branch (confira antes se não são mais velhos que os do zip);
+   - os modelos do overlay (`tools\broadcaster\midia\*.png`) vão sempre para `midia\`;
    - ele recusa um exe ou uma DLL que não sejam do build do broadcaster
      (procura `WECAMP_STREAM_URL` no exe e `WECAMP_BROADCASTER` na DLL).
 3. Envie o zip em `/admin/transmissoes`, em **Pacote do broadcaster**.
@@ -191,7 +211,9 @@ start-broadcast.cmd SESSAO "games\ARQUIVO DO JOGO" SAIDA [SALA]
 - Opcionais, por variável de ambiente (padrões do `start-broadcast.cmd` desde
   2026-11-29): `WECAMP_STREAM_SIZE` (960x720), `WECAMP_STREAM_VBITRATE` (4000k),
   `WECAMP_STREAM_PRESET` (ultrafast), `WECAMP_STREAM_FPS` (30),
-  `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_FFMPEG`.
+  `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_FFMPEG`, `WECAMP_STREAM_OVERLAY`
+  (PNG por cima do jogo, centralizado no alto - o overlay dos nicks que o agente
+  monta; veja "Overlay dos nicks").
 - O agente passa `WECAMP_STREAM_SIZE` = o seu `stream_size` (`config.json`,
   padrão 960x720), o mesmo tamanho em que ele prepara os vídeos de espera e de
   encerramento: eles vão na mesma conexão do YouTube que o jogo.
