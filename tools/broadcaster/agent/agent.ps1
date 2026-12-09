@@ -36,7 +36,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.10'
+$AgentVersion = 'agent-2026.12.09.2'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -362,7 +362,7 @@ function Stop-Intro($job) {
 # The site sends the nicks in the room's order ("players": P1, P2... = the numbers over the players
 # in the game). The agent makes the pieces (New-OverlayKit) and record_wecamp composes them over the
 # game, centered at the top (WECAMP_STREAM_OVERLAY = the folder): the boxes follow the sides picked
-# at the game's controller select (Walter, 2026-12-10) - before that, and in games without that
+# at the game's controller select (Walter, 2026-12-09) - before that, and in games without that
 # table, P1/P3 left and P2/P4 right; a player on no side is left out. One player a side: the one-bar
 # model (midia\base2.png = Walter's youtubeP1P2.png without the "P1"/"P2"); two: base4.png (two bars
 # centered on the shield). midia\gerar_modelos.py makes base2/base4/rotulo-1..4 from youtubeP1P2.png

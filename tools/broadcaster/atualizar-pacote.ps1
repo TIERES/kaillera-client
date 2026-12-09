@@ -93,7 +93,7 @@ if ($Agente) {
     # O tamanho, a taxa e o preset da live (960x720, 4000k, ultrafast) ficam nele.
     $replace['start-broadcast.cmd'] = Assert-File (Join-Path $PSScriptRoot 'start-broadcast.cmd') 'start-broadcast.cmd'
 }
-# As pecas do overlay dos nicks (agente 2026-12-10): sempre - sem o agente novo, nao fazem nada.
+# As pecas do overlay dos nicks (agente 2026-12-09.2): sempre - sem o agente novo, nao fazem nada.
 foreach ($png in Get-ChildItem (Join-Path $PSScriptRoot 'midia') -Filter '*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(base[24]|rotulo-[1-4])\.png$' }) {
     $replace["midia/$($png.Name)"] = $png.FullName
 }

@@ -134,12 +134,12 @@ já com a versão nova.
 
 Para trocar um vídeo, substitua o arquivo em `midia\` com o mesmo nome.
 
-### Overlay dos nicks (desde 2026-12-09; lados do jogo desde 2026-12-10)
+### Overlay dos nicks (desde 2026-12-09; lados do jogo desde 2026-12-09)
 
 Por cima do jogo, no alto e no centro, vai a faixa do WE Camp com os nicks.
 
 - **Quem fica em cada caixa:** as caixas acompanham os lados escolhidos na tela de
-  controles do jogo (pedido do Walter, 2026-12-10).
+  controles do jogo (pedido do Walter, 2026-12-09).
   - Esquerda: quem escolheu o lado esquerdo (o time da esquerda no placar); direita: o
     lado direito. Cada nick com o número do jogador (P1 a P4), o mesmo dos marcadores em
     cima dos jogadores no jogo.
