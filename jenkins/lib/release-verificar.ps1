@@ -29,9 +29,17 @@ if ($Modo -eq 'completo') {
     Write-Host "  fork: tag $ForkRef"
     $nome = Get-NomePacote ($ForkRef.Substring(1))
     $lista = Get-ArchiveArquivos
+    $publicado = ([regex]::Match(((& curl.exe -s -f "$Script:Site/updates/pacote/x64.txt") -join "`n"), '(?m)^pacote\t(.+)$')).Groups[1].Value.Trim()
     if ($lista["$nome.zip"] -or $lista["$nome.light.zip"]) {
-        if (-not $Ensaio) { throw "o archive.org ja tem $nome (light ou completo): essa versao ja saiu?" }
-        Write-Warning "o archive.org ja tem $nome (ensaio: segue sem publicar nada)"
+        if ($Ensaio) {
+            Write-Warning "o archive.org ja tem $nome (ensaio: segue sem publicar nada)"
+        } elseif ($publicado -eq $nome) {
+            throw "o archive.org ja tem $nome e o atualizador ja serve essa versao: ela ja saiu"
+        } else {
+            # release que parou depois do archive.org: os Pacotes reaproveitam os zips do build anterior
+            # e o envio confere o md5 (outro conteudo com o mesmo nome e recusado)
+            Write-Warning "o archive.org ja tem $nome, mas o atualizador ainda serve $($publicado): retomando um release que parou no meio"
+        }
     } else {
         Write-Host "  pacote novo: $nome (ainda nao existe no archive.org)"
     }

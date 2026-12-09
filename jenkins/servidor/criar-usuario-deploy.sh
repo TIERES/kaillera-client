@@ -42,8 +42,14 @@ install -d -o deploy -g deploy -m 750 /home/deploy/staging /home/deploy/staging/
 
 # ---------- copias root: scripts de publicacao do wg-camp + esta pasta ----------
 install -d -o root -g root -m 755 "$LIB" "$LIB/servidor"
-install -o root -g root -m 644 "$ORIGEM/publish_update.sh" "$LIB/publish_update.sh"
-install -o root -g root -m 644 "$ORIGEM/publish_pacote.sh" "$LIB/publish_pacote.sh"
+# sem CR: uma copia feita no Windows (CRLF) quebra o bash ("set: pipefail\r: invalid option name")
+for f in publish_update.sh publish_pacote.sh; do
+    sed 's/\r$//' "$ORIGEM/$f" > "$LIB/$f.novo"
+    chown root:root "$LIB/$f.novo"
+    chmod 644 "$LIB/$f.novo"
+    bash -n "$LIB/$f.novo"
+    mv -f "$LIB/$f.novo" "$LIB/$f"
+done
 for f in "$AQUI"/*; do
     [ -f "$f" ] || continue
     sed 's/\r$//' "$f" > "$LIB/servidor/$(basename "$f").novo"
@@ -90,6 +96,9 @@ restorecon -R /home/deploy/.ssh /home/deploy/staging /usr/local/bin/wecamp-deplo
     "$LIB" "$SUDOERS" 2>/dev/null || true
 
 echo "pronto:"
-md5sum "$ORIGEM/publish_update.sh" "$LIB/publish_update.sh" "$ORIGEM/publish_pacote.sh" "$LIB/publish_pacote.sh"
+for f in publish_update.sh publish_pacote.sh; do   # origem sem CR = copia root
+    echo "$(sed 's/\r$//' "$ORIGEM/$f" | md5sum | cut -d' ' -f1)  $ORIGEM/$f (sem CR)"
+    md5sum "$LIB/$f"
+done
 ls -l /usr/local/bin/wecamp-deploy-gate /usr/local/sbin/wecamp-* "$SUDOERS" "$AUTH"
 sudo -l -U deploy | tail -2

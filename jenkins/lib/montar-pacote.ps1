@@ -32,6 +32,29 @@ $novo = Get-NomePacote $versaoExe
 $empacotar = Join-Path $Fork 'pkg\tieres\empacotar.ps1'
 if (-not (Test-Path $empacotar)) { throw "nao achei $empacotar" }
 
+# ---------- release interrompido ----------
+# Um release que parou depois de enviar os zips ao archive.org (antes de publicar no atualizador)
+# roda de novo com o mesmo exe e a mesma DLL: os zips do build anterior, iguais aos do archive.org,
+# sao usados de novo (montar outra vez daria outro md5 para os mesmos nomes, que o envio recusa).
+$anterior = Join-Path $Saida 'pacote.json'
+if (-not $Ensaio -and (Test-Path $anterior)) {
+    $p = Get-Content $anterior -Raw | ConvertFrom-Json
+    $md5 = @{}
+    foreach ($t in @($p.trocas)) { $md5[$t.arquivo] = $t.depois }
+    $mesmos = $p.novo -eq $novo -and $md5['retroarch.exe'] -eq (Get-Md5 $Exe) -and $md5['kailleraclient.dll'] -eq (Get-Md5 $Dll) -and
+              (Test-Path $p.light.arquivo) -and (Test-Path $p.completo.arquivo)
+    if ($mesmos -and (Get-Md5 $p.light.arquivo) -eq $p.light.md5 -and (Get-Md5 $p.completo.arquivo) -eq $p.completo.md5) {
+        $lista = Get-ArchiveArquivos
+        $la = $lista[$p.light.nome]; $lc = $lista[$p.completo.nome]
+        if ($la -and $lc -and $la.md5 -eq $p.light.md5 -and $lc.md5 -eq $p.completo.md5) {
+            Write-Etapa 'Release interrompido: zips do build anterior'
+            Write-Host "  o archive.org ja tem $($p.light.nome) e $($p.completo.nome) com o md5 do build anterior"
+            Write-Host "  (mesmo exe e mesma DLL): reaproveitados, sem montar de novo"
+            return
+        }
+    }
+}
+
 # ---------- base ----------
 Write-Etapa 'Base: pacote que o site serve hoje'
 $manifesto = (& curl.exe -s -f "$Script:Site/updates/pacote/x64.txt") -join "`n"
