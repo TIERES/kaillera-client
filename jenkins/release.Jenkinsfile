@@ -3,7 +3,7 @@
 //             Release; fork: commit do version.all + tag) - em branco, a seguinte se o master mudou
 //   completo: exe do fork (tag) + DLL do GitHub Release (tag) -> pacotes light/completo/graficos
 //             -> archive.org -> atualizador do site (o card da pagina inicial ja segue o pacote)
-//             -> NOVIDADES no card (se preenchido) -> deploy do wg-camp (main)
+//             -> NOVIDADES = descricao do card (se preenchido) -> deploy do wg-camp (main)
 //   so-dll:   DLL do GitHub Release -> atualizador -> deploy do wg-camp
 // Vai do inicio ao fim sem parar para perguntar; cada publicacao e simulada antes (e para o job se algo
 // estiver errado). Para conferir sem publicar nada, use ENSAIO.
@@ -23,7 +23,7 @@ pipeline {
         string(name: 'FORK_REF', defaultValue: '', trim: true,
                description: 'Tag do fork retroarch-k3-ffw (so no modo completo). Em branco: a Jenkins usa a ultima se o master nao mudou, senao cria a seguinte. Tag que ainda nao existe: a Jenkins faz o commit do version.all no master e cria a tag. Ex.: v1.16.0.K.FFW.TIERES.0.20')
         text(name: 'NOVIDADES', defaultValue: '',
-             description: 'Novidades desta versao no card do RetroArch da pagina inicial do WE Camp (so no modo completo). Uma linha = um paragrafo, texto puro (sem HTML), ate 20 linhas. Em branco: o card fica so com a versao e o link, que ja seguem o pacote publicado.')
+             description: 'Descricao do card do RetroArch na pagina inicial do WE Camp para esta versao (so no modo completo): substitui o texto padrao do card. Uma linha = um paragrafo, texto puro (sem HTML), ate 20 paragrafos de 2000 caracteres. Em branco: o card usa a descricao padrao (a versao e o link ja seguem o pacote publicado).')
         booleanParam(name: 'DEPLOY_WECAMP', defaultValue: true,
                      description: 'No fim, deploy do wg-camp (main). A versao e o link do card ja seguem o pacote publicado; o texto fixo do card so muda por commit no main.')
         booleanParam(name: 'ENSAIO', defaultValue: false,

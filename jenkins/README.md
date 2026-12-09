@@ -39,11 +39,12 @@ Antes: só o merge do que vai sair no `master` do kaillera-client e do fork. A J
   - Tag que já existe: a Jenkins usa.
   - Tudo pela API do GitHub, com a credencial `github-tieres`, que precisa de "Contents: write" nos dois repos.
 - **Card**: não precisa mexer. A versão, os links do archive.org e o plugin dos cards da página inicial
-  seguem o pacote que o atualizador serve (`public.published_package` no wg-camp). As novidades da
-  versão vão no parâmetro `NOVIDADES`. Só o texto fixo do card (a lista de recursos) muda por commit no `main`.
+  seguem o pacote que o atualizador serve (`public.published_package` no wg-camp). A descrição do card
+  da versão vai no parâmetro `NOVIDADES`. A descrição padrão (usada sem ele) muda por commit no `main`.
 
-Rode o job `release` com `MODO` e, se quiser, `NOVIDADES`: uma linha por parágrafo, texto puro. O card
-mostra "Novidades da 0.N: ..." enquanto a 0.N for a versão publicada.
+Rode o job `release` com `MODO` e, se quiser, `NOVIDADES`: uma linha por parágrafo, texto puro, até 20
+parágrafos de 2000 caracteres. O texto **substitui** a descrição padrão do card completo enquanto a 0.N
+for a versão publicada; no release seguinte sem `NOVIDADES`, volta a padrão.
 
 | Etapa | |
 |---|---|
@@ -54,7 +55,7 @@ mostra "Novidades da 0.N: ..." enquanto a 0.N for a versão publicada.
 | Pacotes | base = pacote que o site serve hoje (archive.org, cache em `C:\Jenkins\cache`), troca exe + DLL, roda o `empacotar.ps1` do fork, confere o light, compara os gráficos, Defender |
 | archive.org | envia light + completo (+ gráficos que mudaram) e espera o md5 |
 | Atualizador (simulação) → Atualizador | mesmo cálculo do `deploy/publish_release.sh`; envia só o que o site não tem |
-| Novidades no site | só com `NOVIDADES` no modo completo: grava o texto para a versão nova (o Conferir já mostra os parágrafos) |
+| Novidades no site | só com `NOVIDADES` no modo completo: grava a descrição do card da versão nova (o Conferir já mostra os parágrafos) |
 | wg-camp (simulação) → wg-camp | deploy do `main` (o card novo) |
 
 Com `ENSAIO`, o job compila, monta os pacotes e simula o atualizador e o wg-camp, sem publicar nada.

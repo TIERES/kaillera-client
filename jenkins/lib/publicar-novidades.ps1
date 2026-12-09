@@ -1,6 +1,6 @@
 <#
-Grava as novidades da versao nova para os cards do RetroArch na pagina inicial do WE Camp
-(parametro NOVIDADES do release). Roda depois do Atualizador: o servidor (wecamp-novidades,
+Grava a descricao do card do RetroArch na pagina inicial do WE Camp para a versao nova
+(parametro NOVIDADES do release; substitui a descricao padrao do card). Roda depois do Atualizador: o servidor (wecamp-novidades,
 pelo comando "novidades" do porteiro) so aceita a versao do pacote que o atualizador serve.
 
   publicar-novidades.ps1 -Pacote RetroArch-1.16.0.FFW.TIERES.0.20 -Texto <texto>

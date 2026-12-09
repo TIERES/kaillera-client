@@ -243,9 +243,9 @@ function Save-Texto([string]$p, [string]$texto) {
     [IO.File]::WriteAllText($p, $texto, $Script:Utf8)
 }
 
-# ---------- novidades da versao (parametro NOVIDADES do release) ----------
+# ---------- descricao do card (parametro NOVIDADES do release) ----------
 # Mesma regra do wecamp-novidades do servidor: uma linha = um paragrafo, sem caracteres de
-# controle, espacos juntados, linhas vazias fora; ate 20 paragrafos de 800 caracteres.
+# controle, espacos juntados, linhas vazias fora; ate 20 paragrafos de 2000 caracteres.
 function Get-Novidades([string]$texto) {
     if (-not $texto) { return ,@() }
     $linhas = @($texto.TrimStart([char]0xFEFF) -split '\r\n|\n|\r' |
@@ -253,7 +253,7 @@ function Get-Novidades([string]$texto) {
         Where-Object { $_ })
     if ($linhas.Count -gt 20) { throw "NOVIDADES com $($linhas.Count) paragrafos (maximo 20; uma linha = um paragrafo)" }
     foreach ($l in $linhas) {
-        if ($l.Length -gt 800) { throw "NOVIDADES: paragrafo com $($l.Length) caracteres (maximo 800): $($l.Substring(0, 60))..." }
+        if ($l.Length -gt 2000) { throw "NOVIDADES: paragrafo com $($l.Length) caracteres (maximo 2000): $($l.Substring(0, 60))..." }
     }
     if ($Script:Utf8.GetByteCount(($linhas -join "`n")) -gt 8000) { throw 'NOVIDADES: texto grande demais (maximo ~8 KB)' }
     ,$linhas
