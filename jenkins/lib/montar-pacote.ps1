@@ -105,8 +105,8 @@ Write-Host "  light: $($lightMd5s.Count) arquivos ($($lightMd5s.Keys -join ', ')
 
 $nomesNovo = Get-ZipNomes $full
 $nomesVelho = if (Test-Path $nomesBase) { @(Get-Content $nomesBase | ForEach-Object { $_ -replace [regex]::Escape("$base/"), "$novo/" }) } else { @() }
-$setNovo = New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]$nomesNovo)
-$setVelho = New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]$nomesVelho)
+$setNovo = [System.Collections.Generic.HashSet[string]]::new([string[]]$nomesNovo)
+$setVelho = [System.Collections.Generic.HashSet[string]]::new([string[]]$nomesVelho)
 $entrou = @($nomesNovo | Where-Object { -not $setVelho.Contains($_) })
 $saiu = @($nomesVelho | Where-Object { -not $setNovo.Contains($_) })
 Write-Host "  completo: $($nomesNovo.Count) entradas (base $($nomesVelho.Count)); novas $($entrou.Count), removidas $($saiu.Count)"
