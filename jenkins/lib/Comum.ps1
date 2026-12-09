@@ -124,6 +124,7 @@ function Send-Archive([string]$arquivo, [string]$nome) {
     $code = & curl.exe -s -S -o NUL -w '%{http_code}' --retry 3 --retry-delay 20 -T $arquivo `
         -H "authorization: LOW $($env:IA_ACCESS):$($env:IA_SECRET)" `
         -H "x-archive-size-hint: $bytes" -H 'Content-Type: application/zip' `
+        -H 'x-archive-queue-derive: 0' `
         "https://s3.us.archive.org/$Script:Item/$nome"
     if ($LASTEXITCODE -ne 0 -or $code -ne '200') { throw "envio ao archive.org falhou: $nome (curl $LASTEXITCODE, HTTP $code)" }
     Write-Host ("  HTTP 200 em {0:N0} s" -f ((Get-Date) - $t0).TotalSeconds)

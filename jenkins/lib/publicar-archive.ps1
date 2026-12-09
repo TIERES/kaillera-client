@@ -8,6 +8,10 @@ o md5 de cada um (o link do completo costuma levar ~90 s para responder; em dia 
 
 Se o archive.org ja tem o mesmo nome com o mesmo md5, nao envia de novo. Com o mesmo nome e outro md5
 so substitui com -Substituir (nunca para os zips com numero de versao, que nao deveriam existir ainda).
+Excecao (-Pacote): release retomado. Se o atualizador ainda nao serve essa versao, ninguem baixa esses
+zips ainda (o card do site segue o atualizador), entao os zips da versao sao substituidos pelos deste
+build. O exe recompilado tem outro md5 (data do build), e o archive.org precisa ter o mesmo exe que o
+atualizador vai publicar.
 #>
 param(
     [string]$Pacote,
@@ -36,6 +40,13 @@ if (-not $envios) { throw 'nada para enviar' }
 Write-Etapa 'archive.org'
 Wait-SemTransmissao   # o envio usa o mesmo upload de internet das lives
 $lista = Get-ArchiveArquivos
+# release retomado: a versao ja tem zips no archive.org, mas o atualizador ainda nao a serve
+$retomado = $false
+if ($Pacote) {
+    $m = (& curl.exe -s -f "$Script:Site/updates/pacote/x64.txt") -join "`n"
+    $publicado = ([regex]::Match($m, '(?m)^pacote\t(.+)$')).Groups[1].Value.Trim()
+    $retomado = [bool]$publicado -and $p.novo -and $p.novo -ne $publicado
+}
 $esperar = @()
 foreach ($e in $envios) {
     if ($e.Nome -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$') { throw "nome invalido: $($e.Nome)" }
@@ -45,7 +56,10 @@ foreach ($e in $envios) {
         Write-Host "  $($e.Nome): ja esta no archive.org com o mesmo md5 - nao reenviado"
     } else {
         if ($la -and -not $e.Fixo -and -not $Substituir) {
-            throw "$($e.Nome) ja existe no archive.org com outro md5 ($($la.md5)); confira antes (ou rode com -Substituir)"
+            if (-not $retomado) {
+                throw "$($e.Nome) ja existe no archive.org com outro md5 ($($la.md5)); confira antes (ou rode com -Substituir)"
+            }
+            Write-Warning "$($e.Nome) ja existe no archive.org com outro md5 ($($la.md5)), mas o atualizador ainda serve $($publicado): release retomado, substituido pelo deste build"
         }
         Send-Archive $e.Arquivo $e.Nome
     }
