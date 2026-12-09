@@ -16,7 +16,7 @@ function P-Bool($n, $padrao, $desc) { @{ T = 'hudson.model.BooleanParameterDefin
 function P-Escolha($n, $opcoes, $desc) { @{ T = 'hudson.model.ChoiceParameterDefinition'; N = $n; O = $opcoes; D = $desc } }
 
 $jobs = [ordered]@{
-    'release' = @{ D = 'Release do RetroArch TIERES: exe + DLL -> pacotes -> archive.org -> atualizador -> wg-camp, com aprovacao antes de cada publicacao.'
+    'release' = @{ D = 'Release do RetroArch TIERES: exe + DLL -> pacotes -> archive.org -> atualizador -> wg-camp, do inicio ao fim sem parar (ENSAIO so confere, sem publicar).'
         P = @((P-Escolha 'MODO' @('completo', 'so-dll') 'completo: exe + DLL + pacotes + archive.org + atualizador. so-dll: so o DLL no atualizador.'),
               (P-Texto 'DLL_TAG' '' 'Tag do kaillera-client que ja tem GitHub Release. Ex.: v.TIERES.0.41'),
               (P-Texto 'FORK_REF' '' 'Tag do fork (so no modo completo). Ex.: v1.16.0.K.FFW.TIERES.0.19'),
@@ -27,7 +27,7 @@ $jobs = [ordered]@{
               (P-Bool 'AGENTE' 'false' 'Troca tambem os scripts do agente e o start-broadcast.cmd pelos do branch'),
               (P-Texto 'KC_REF' 'feature/wecamp-broadcaster' 'Branch do kaillera-client (DLL)'),
               (P-Texto 'FORK_REF' 'feature/wecamp-broadcaster' 'Branch do retroarch-k3-ffw (exe)')) }
-    'deploy-wecamp' = @{ D = 'Deploy do site wg-camp: simula, espera aprovacao, aplica (backup + HUP + teste; desfaz se falhar).'
+    'deploy-wecamp' = @{ D = 'Deploy do site wg-camp: simula e aplica, sem parar (backup + HUP + teste; desfaz se falhar).'
         P = @((P-Texto 'REF' 'main' 'Branch, tag ou commit do TIERES/wg-camp'),
               (P-Bool 'FORCAR' 'false' 'Sobrescreve arquivos alterados direto no servidor (fora do git)')) }
     'exe-fork' = @{ D = 'Build de teste do retroarch.exe do fork (nao publica nada).'

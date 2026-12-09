@@ -14,11 +14,14 @@ e o envio ao archive.org também (usa o mesmo upload da internet das lives).
 
 | Job | O que faz | Publica? |
 |---|---|---|
-| `release` | Release completo ou só do DLL (veja abaixo) | sim, com aprovação antes de cada passo |
-| `broadcaster` | DLL + exe dos branches `feature/wecamp-broadcaster` → zip do broadcaster → archive.org → site | sim, com aprovação |
-| `deploy-wecamp` | Deploy do wg-camp: simula, espera aprovação, aplica | sim, com aprovação |
+| `release` | Release completo ou só do DLL (veja abaixo) | sim (`ENSAIO` só confere) |
+| `broadcaster` | DLL + exe dos branches `feature/wecamp-broadcaster` → zip do broadcaster → archive.org → site | sim |
+| `deploy-wecamp` | Deploy do wg-camp: simula e aplica | sim |
 | `exe-fork` | Build de teste do `retroarch.exe` (branch/tag) | não |
 | `dll-teste` | Build de teste do DLL x64 + x86 como o CI | não |
+
+Nenhum job para no meio esperando alguém clicar: cada um vai do início ao fim sozinho. Antes de
+publicar, cada passo é simulado e, se algo estiver errado, o job para com erro (nada é publicado).
 
 Os Jenkinsfiles e os scripts ficam aqui (`jenkins/*.Jenkinsfile`, `jenkins/lib/*.ps1`); a Jenkins lê
 do GitHub a cada build. Para mudar um passo, mude o script e faça o push.
@@ -40,9 +43,11 @@ Depois rode o job `release` com `MODO`, `DLL_TAG` e `FORK_REF`:
 | DLL do GitHub Release | baixa x64/x86 e confere `N02 <tag>` |
 | retroarch.exe | compila a tag em `C:\w\_fork` (incremental) e confere a versão |
 | Pacotes | base = pacote que o site serve hoje (archive.org, cache em `C:\Jenkins\cache`), troca exe + DLL, roda o `empacotar.ps1` do fork, confere o light, compara os gráficos, Defender |
-| **Aprovar** → archive.org | envia light + completo (+ gráficos que mudaram) e espera o md5 |
-| Atualizador (simulação) → **Aprovar** → Atualizador | mesmo cálculo do `deploy/publish_release.sh`; envia só o que o site não tem |
-| wg-camp (simulação) → **Aprovar** → wg-camp | deploy do `main` (o card novo) |
+| archive.org | envia light + completo (+ gráficos que mudaram) e espera o md5 |
+| Atualizador (simulação) → Atualizador | mesmo cálculo do `deploy/publish_release.sh`; envia só o que o site não tem |
+| wg-camp (simulação) → wg-camp | deploy do `main` (o card novo) |
+
+Com `ENSAIO`, o job compila, monta os pacotes e simula o atualizador e o wg-camp, sem publicar nada.
 
 O post no Telegram continua com o Walter.
 

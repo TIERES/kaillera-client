@@ -2,7 +2,8 @@
 //   completo: exe do fork (tag) + DLL do GitHub Release (tag) -> pacotes light/completo/graficos
 //             -> archive.org -> atualizador do site -> deploy do wg-camp (main, com o card novo)
 //   so-dll:   DLL do GitHub Release -> atualizador -> deploy do wg-camp
-// Antes de cada publicacao o job para e espera aprovacao (botao na tela do build).
+// Vai do inicio ao fim sem parar para perguntar; cada publicacao e simulada antes (e para o job se algo
+// estiver errado). Para conferir sem publicar nada, use ENSAIO.
 // Os scripts ficam em jenkins/lib (veja jenkins/README.md).
 pipeline {
     agent none
@@ -73,20 +74,11 @@ pipeline {
                 script {
                     def p = readJSON file: 'saida/pacote/pacote.json'
                     def g = p.graficos.findAll { it.enviar }.collect { it.nome }
-                    env.MSG_ARCHIVE = "Enviar ao archive.org (one-two-iso): ${p.light.nome} (md5 ${p.light.md5}) e ${p.completo.nome} (md5 ${p.completo.md5})" +
-                                      (g ? " + graficos que mudaram: ${g.join(', ')}" : '') + '. Base: ' + p.base + '. Detalhes no log da etapa Pacotes.'
+                    echo "Para o archive.org (one-two-iso): ${p.light.nome} (md5 ${p.light.md5}) e ${p.completo.nome} (md5 ${p.completo.md5})" +
+                         (g ? " + graficos que mudaram: ${g.join(', ')}" : '') + '. Base: ' + p.base + '.'
                     env.LIGHT = p.light.arquivo
                     env.PACOTE = p.novo
                 }
-            }
-        }
-        stage('Aprovar: archive.org') {
-            when {
-                beforeAgent true
-                expression { params.MODO == 'completo' && !params.ENSAIO }
-            }
-            steps {
-                timeout(time: 3, unit: 'DAYS') { input message: env.MSG_ARCHIVE, ok: 'Enviar ao archive.org' }
             }
         }
         stage('archive.org') {
@@ -108,19 +100,6 @@ pipeline {
                     $light = if ($env:MODO -eq 'completo') { $env:LIGHT } else { '' }
                     .\\jenkins\\lib\\publicar-atualizador.ps1 -Versao $env:DLL_TAG -Dlls saida\\dll -Light $light -Simular
                 '''
-            }
-        }
-        stage('Aprovar: atualizador') {
-            when {
-                beforeAgent true
-                expression { !params.ENSAIO }
-            }
-            steps {
-                timeout(time: 3, unit: 'DAYS') {
-                    input message: "Publicar ${params.DLL_TAG}" + (params.MODO == 'completo' ? " + pacote ${env.PACOTE}" : ' (so o DLL)') +
-                                   ' no atualizador? Os jogadores recebem na proxima vez que abrirem o Kaillera. Plano no log da etapa anterior.',
-                          ok: 'Publicar no atualizador'
-                }
             }
         }
         stage('Atualizador') {
@@ -150,18 +129,6 @@ pipeline {
                     powershell '.\\jenkins\\lib\\deploy-wecamp.ps1 -Ref main -Modo simular -Arquivo saida\\wecamp-commit.txt'
                 }
                 script { env.WECAMP_COMMIT = readFile('saida/wecamp-commit.txt').trim() }
-            }
-        }
-        stage('Aprovar: wg-camp') {
-            when {
-                beforeAgent true
-                expression { params.DEPLOY_WECAMP && !params.ENSAIO }
-            }
-            steps {
-                timeout(time: 3, unit: 'DAYS') {
-                    input message: "Deploy do wg-camp main (${env.WECAMP_COMMIT.substring(0, 7)}) no site? O que muda esta no log da etapa anterior.",
-                          ok: 'Fazer o deploy'
-                }
             }
         }
         stage('wg-camp') {

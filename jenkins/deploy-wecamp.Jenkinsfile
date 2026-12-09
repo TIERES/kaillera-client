@@ -1,6 +1,7 @@
 // Deploy do site wg-camp (job "deploy-wecamp" da Jenkins WE Camp).
-// Simula (mostra o que muda), espera aprovacao e aplica. O servidor baixa o codigo do GitHub,
-// faz backup dos arquivos trocados + banco, copia, recarrega (HUP) e testa as paginas; se falhar, desfaz.
+// Simula (mostra no log o que muda e para se algo impede o deploy) e aplica em seguida, sem parar
+// para perguntar. O servidor baixa o codigo do GitHub, faz backup dos arquivos trocados + banco,
+// copia, recarrega (HUP) e testa as paginas; se falhar, desfaz.
 pipeline {
     agent none
     options {
@@ -28,14 +29,6 @@ pipeline {
                 script {
                     env.WECAMP_COMMIT = readFile('saida/wecamp-commit.txt').trim()
                     currentBuild.description = "${params.REF} ${env.WECAMP_COMMIT.substring(0, 7)}"
-                }
-            }
-        }
-        stage('Aprovar') {
-            steps {
-                timeout(time: 3, unit: 'DAYS') {
-                    input message: "Deploy do wg-camp ${params.REF} (${env.WECAMP_COMMIT.substring(0, 7)}) no site? O que muda esta no log da etapa Simular.",
-                          ok: 'Fazer o deploy'
                 }
             }
         }

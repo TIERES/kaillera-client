@@ -1,7 +1,7 @@
 // Versao nova do WE Camp Broadcaster (job "broadcaster" da Jenkins WE Camp).
 // Compila a DLL e o retroarch.exe dos branches feature/wecamp-broadcaster, gera o zip com o
-// tools/broadcaster/atualizar-pacote.ps1 do branch e, depois da aprovacao, envia ao archive.org
-// (versao + broadcaster.zip) e aponta o "Baixar a ultima versao" de /admin/transmissoes para ela.
+// tools/broadcaster/atualizar-pacote.ps1 do branch e, em seguida (sem parar para perguntar), envia ao
+// archive.org (versao + broadcaster.zip) e aponta o "Baixar a ultima versao" de /admin/transmissoes para ela.
 pipeline {
     agent none
     options {
@@ -43,14 +43,9 @@ pipeline {
                 archiveArtifacts artifacts: 'saida/broadcaster/*.zip, saida/broadcaster/broadcaster.json', fingerprint: true
                 script {
                     def b = readJSON file: 'saida/broadcaster/broadcaster.json'
-                    env.BC_MSG = "Publicar ${b.nome} (md5 ${b.md5})? Vai para o archive.org como versao e como broadcaster/broadcaster.zip, e o site passa a oferecer essa versao em /admin/transmissoes."
+                    echo "Publicando ${b.nome} (md5 ${b.md5}): vai para o archive.org como versao e como broadcaster/broadcaster.zip, e o site passa a oferecer essa versao em /admin/transmissoes."
                     currentBuild.description = "broadcaster ${b.versao}"
                 }
-            }
-        }
-        stage('Aprovar') {
-            steps {
-                timeout(time: 3, unit: 'DAYS') { input message: env.BC_MSG, ok: 'Publicar' }
             }
         }
         stage('Publicar') {

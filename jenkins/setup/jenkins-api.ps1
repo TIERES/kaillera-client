@@ -3,7 +3,7 @@
 #   jenkins-api.ps1 estado   -Job x [-Numero n]     -> "N|building|result|duracao_s|etapa"
 #   jenkins-api.ps1 console  -Job x -Numero n [-Linhas 40]
 #   jenkins-api.ps1 disparar -Job x [-Params 'BRANCH=master;LIMPO=false']
-#   jenkins-api.ps1 parametros|aguardando -Job x [-Numero n]  /  abortar|aprovar -Job x -Numero n
+#   jenkins-api.ps1 parametros -Job x [-Numero n]  /  abortar -Job x -Numero n
 #   jenkins-api.ps1 credenciais -Job x  /  criar -Job x -Xml arquivo.xml
 param([Parameter(Mandatory)][string]$Acao, [Parameter(Mandatory)][string]$Job, [int]$Numero = 0, [int]$Linhas = 40, [string]$Params = '', [string]$Xml = '')
 $ProgressPreference = 'SilentlyContinue'
@@ -45,31 +45,15 @@ switch ($Acao) {
         Remove-Item $cj -ErrorAction SilentlyContinue
     }
     'abortar' {
-        # cancela um build (inclusive parado esperando aprovacao)
+        # cancela um build
         $cj = "$env:TEMP\cj-$PID.txt"
         $cr = & curl.exe -s -c $cj -u $auth "$b/crumbIssuer/api/json" | ConvertFrom-Json
         "abortar #${Numero}: " + (& curl.exe -s -o NUL -w '%{http_code}' -b $cj -u $auth -H "$($cr.crumbRequestField): $($cr.crumb)" -X POST "$b/job/$Job/$Numero/stop")
         Remove-Item $cj -ErrorAction SilentlyContinue
     }
-    'aprovar' {
-        # aprova a aprovacao pendente de um build - so com -Numero (nunca "o ultimo") e quando o
-        # Walter pediu; mostra a mensagem aprovada
-        if ($Numero -le 0) { 'aprovar: informe -Numero'; exit 1 }
-        $p = @(& curl.exe -s -f -u $auth "$b/job/$Job/$Numero/wfapi/pendingInputActions" | ConvertFrom-Json)
-        if (-not $p -or -not $p[0].id) { "aprovar #${Numero}: nada esperando aprovacao"; exit 1 }
-        $cj = "$env:TEMP\cj-$PID.txt"
-        $cr = & curl.exe -s -c $cj -u $auth "$b/crumbIssuer/api/json" | ConvertFrom-Json
-        "aprovar #${Numero} ($($p[0].message)): " + (& curl.exe -s -o NUL -w '%{http_code}' -b $cj -u $auth -H "$($cr.crumbRequestField): $($cr.crumb)" -X POST "$b/job/$Job/$Numero/input/$($p[0].id)/proceedEmpty")
-        Remove-Item $cj -ErrorAction SilentlyContinue
-    }
     'parametros' {
         $j = & curl.exe -s -f -g -u $auth "$b/job/$Job/$alvo/api/json?tree=actions[parameters[name,value]]" | ConvertFrom-Json
         $j.actions | Where-Object { $_.parameters } | ForEach-Object { $_.parameters } | ForEach-Object { "{0}={1}" -f $_.name, $_.value }
-    }
-    'aguardando' {
-        # aprovacoes pendentes do build (id e mensagem)
-        $j = & curl.exe -s -f -u $auth "$b/job/$Job/$alvo/wfapi/pendingInputActions"
-        if ($j) { ($j | ConvertFrom-Json) | ForEach-Object { "{0} | {1}" -f $_.id, $_.message } }
     }
     'console' {
         $t = & curl.exe -s -u $auth "$b/job/$Job/$alvo/consoleText"
