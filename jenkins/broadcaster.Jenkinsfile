@@ -2,6 +2,7 @@
 // Compila a DLL e o retroarch.exe dos branches feature/wecamp-broadcaster, gera o zip com o
 // tools/broadcaster/atualizar-pacote.ps1 do branch e, em seguida (sem parar para perguntar), envia ao
 // archive.org (versao + broadcaster.zip) e aponta o "Baixar a ultima versao" de /admin/transmissoes para ela.
+// SO_MONTAR: para no zip (nos artefatos do build) - nada vai ao archive.org nem ao site; para testar.
 pipeline {
     agent none
     options {
@@ -16,6 +17,8 @@ pipeline {
                      description: 'Troca tambem agent.ps1, instalar-agente.ps1, autorizar-youtube.cmd e start-broadcast.cmd pelos do branch')
         string(name: 'KC_REF', defaultValue: 'feature/wecamp-broadcaster', trim: true, description: 'Branch do kaillera-client (DLL)')
         string(name: 'FORK_REF', defaultValue: 'feature/wecamp-broadcaster', trim: true, description: 'Branch do retroarch-k3-ffw (exe)')
+        booleanParam(name: 'SO_MONTAR', defaultValue: false,
+                     description: 'So monta o zip (fica nos artefatos do build), sem publicar: nao vai ao archive.org nem muda o site. Para testar.')
     }
     stages {
         stage('DLL do broadcaster') {
@@ -43,12 +46,21 @@ pipeline {
                 archiveArtifacts artifacts: 'saida/broadcaster/*.zip, saida/broadcaster/broadcaster.json', fingerprint: true
                 script {
                     def b = readJSON file: 'saida/broadcaster/broadcaster.json'
-                    echo "Publicando ${b.nome} (md5 ${b.md5}): vai para o archive.org como versao e como broadcaster/broadcaster.zip, e o site passa a oferecer essa versao em /admin/transmissoes."
-                    currentBuild.description = "broadcaster ${b.versao}"
+                    if (params.SO_MONTAR) {
+                        echo "So montar: ${b.nome} (md5 ${b.md5}) fica nos artefatos deste build. Nada foi publicado."
+                        currentBuild.description = "broadcaster ${b.versao} - so montado, nao publicado"
+                    } else {
+                        echo "Publicando ${b.nome} (md5 ${b.md5}): vai para o archive.org como versao e como broadcaster/broadcaster.zip, e o site passa a oferecer essa versao em /admin/transmissoes."
+                        currentBuild.description = "broadcaster ${b.versao}"
+                    }
                 }
             }
         }
         stage('Publicar') {
+            when {
+                beforeAgent true
+                expression { !params.SO_MONTAR }
+            }
             agent any
             steps {
                 withCredentials([usernamePassword(credentialsId: 'archive-org', usernameVariable: 'IA_ACCESS', passwordVariable: 'IA_SECRET'),

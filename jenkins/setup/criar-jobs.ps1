@@ -26,7 +26,8 @@ $jobs = [ordered]@{
         P = @((P-Texto 'VERSAO' '' 'Em branco: a data de hoje (aaaa.MM.dd, depois -2, -3...)'),
               (P-Bool 'AGENTE' 'false' 'Troca tambem os scripts do agente e o start-broadcast.cmd pelos do branch'),
               (P-Texto 'KC_REF' 'feature/wecamp-broadcaster' 'Branch do kaillera-client (DLL)'),
-              (P-Texto 'FORK_REF' 'feature/wecamp-broadcaster' 'Branch do retroarch-k3-ffw (exe)')) }
+              (P-Texto 'FORK_REF' 'feature/wecamp-broadcaster' 'Branch do retroarch-k3-ffw (exe)'),
+              (P-Bool 'SO_MONTAR' 'false' 'So monta o zip (fica nos artefatos do build), sem publicar: nao vai ao archive.org nem muda o site. Para testar.')) }
     'deploy-wecamp' = @{ D = 'Deploy do site wg-camp: simula e aplica, sem parar (backup + HUP + teste; desfaz se falhar).'
         P = @((P-Texto 'REF' 'main' 'Branch, tag ou commit do TIERES/wg-camp'),
               (P-Bool 'FORCAR' 'false' 'Sobrescreve arquivos alterados direto no servidor (fora do git)')) }

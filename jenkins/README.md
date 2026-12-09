@@ -15,7 +15,7 @@ e o envio ao archive.org também (usa o mesmo upload da internet das lives).
 | Job | O que faz | Publica? |
 |---|---|---|
 | `release` | Release completo ou só do DLL (veja abaixo) | sim (`ENSAIO` só confere) |
-| `broadcaster` | DLL + exe dos branches `feature/wecamp-broadcaster` → zip do broadcaster → archive.org → site | sim |
+| `broadcaster` | DLL + exe dos branches `feature/wecamp-broadcaster` → zip do broadcaster → archive.org → site | sim (`SO_MONTAR` só monta o zip, para testar) |
 | `deploy-wecamp` | Deploy do wg-camp: simula e aplica | sim |
 | `exe-fork` | Build de teste do `retroarch.exe` (branch/tag) | não |
 | `dll-teste` | Build de teste do DLL x64 + x86 como o CI | não |
