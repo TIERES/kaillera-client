@@ -243,7 +243,7 @@ function Save-Texto([string]$p, [string]$texto) {
     [IO.File]::WriteAllText($p, $texto, $Script:Utf8)
 }
 
-# ---------- descricao do card (parametro NOVIDADES do release) ----------
+# ---------- novidades do card (parametro NOVIDADES do release) ----------
 # Mesma regra do wecamp-novidades do servidor: uma linha = um paragrafo, sem caracteres de
 # controle, espacos juntados, linhas vazias fora; ate 20 paragrafos de 2000 caracteres.
 function Get-Novidades([string]$texto) {

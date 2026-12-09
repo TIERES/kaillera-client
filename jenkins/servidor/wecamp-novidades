@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Grava a descricao do card do RetroArch TIERES da pagina inicial do WE Camp para uma versao
-(parametro NOVIDADES do job "release" da Jenkins; substitui a descricao padrao do card).
+"""Grava as novidades do card do RetroArch TIERES da pagina inicial do WE Camp (parametro
+NOVIDADES do job "release" da Jenkins). O site mostra "Baixe o RetroArch FFW TIERES <versao>
+completo, novidades: " + texto; ficam ate o proximo release que mandar outras.
 
 Chamado pelo wecamp-deploy-gate via sudo (usuario deploy). Instalado por criar-usuario-deploy.sh.
 
@@ -9,8 +10,8 @@ Chamado pelo wecamp-deploy-gate via sudo (usuario deploy). Instalado por criar-u
 So aceita a versao do pacote que o atualizador serve agora (linha "pacote" de
 /var/www/arena17/pacote/x64.txt), entao o release chama depois do "publicar ... com-pacote".
 Grava site_settings.novidades_pacote = {"versao", "texto", "at"} como arena17 (o journal do
-SQLite nao pode ficar do root); o site le em app/public.py (package_news) e mostra as
-novidades so enquanto essa for a versao publicada.
+SQLite nao pode ficar do root); o site le em app/public.py (package_news). Sem nenhuma
+novidade gravada, o card usa a descricao padrao.
 """
 import json
 import os
@@ -113,7 +114,7 @@ def main():
         log(f"novidades da {versao}: nada mudou (codigo {codigo})")
         sys.exit(codigo)
     if not linhas:
-        log(f"novidades da {versao}: apagadas (o card fica so com a versao e o link)")
+        log(f"novidades da {versao}: apagadas (o card volta para a descricao padrao)")
         return
     log(f"novidades da {versao}: {len(linhas)} paragrafo(s) no card do site")
     for linha in linhas:

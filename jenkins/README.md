@@ -39,12 +39,13 @@ Antes: só o merge do que vai sair no `master` do kaillera-client e do fork. A J
   - Tag que já existe: a Jenkins usa.
   - Tudo pela API do GitHub, com a credencial `github-tieres`, que precisa de "Contents: write" nos dois repos.
 - **Card**: não precisa mexer. A versão, os links do archive.org e o plugin dos cards da página inicial
-  seguem o pacote que o atualizador serve (`public.published_package` no wg-camp). A descrição do card
-  da versão vai no parâmetro `NOVIDADES`. A descrição padrão (usada sem ele) muda por commit no `main`.
+  seguem o pacote que o atualizador serve (`public.published_package` no wg-camp). As novidades vão no
+  parâmetro `NOVIDADES`.
 
 Rode o job `release` com `MODO` e, se quiser, `NOVIDADES`: uma linha por parágrafo, texto puro, até 20
-parágrafos de 2000 caracteres. O texto **substitui** a descrição padrão do card completo enquanto a 0.N
-for a versão publicada; no release seguinte sem `NOVIDADES`, volta a padrão.
+parágrafos de 2000 caracteres. A descrição do card completo fica "Baixe o RetroArch FFW TIERES 0.N completo,
+novidades: " + o texto, com a versão publicada. Com `NOVIDADES` em branco, o card mantém as novidades da
+versão anterior. Enquanto nenhuma tiver sido gravada, vale a descrição padrão do template, que muda por commit no `main`.
 
 | Etapa | |
 |---|---|

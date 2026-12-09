@@ -53,8 +53,8 @@ $linhas = Get-Novidades $Novidades
 if ($linhas.Count -and $Modo -ne 'completo') {
     Write-Warning 'NOVIDADES so vale no modo completo (sao da versao do pacote); no so-dll o texto e ignorado'
 } elseif ($linhas.Count) {
-    Write-Host "  descricao do card do site, no lugar da padrao ($($linhas.Count) paragrafo(s)):"
+    Write-Host "  card do site: Baixe o RetroArch FFW TIERES <versao> completo, novidades: + ($($linhas.Count) paragrafo(s)):"
     $linhas | ForEach-Object { Write-Host "    > $_" }
 } elseif ($Modo -eq 'completo') {
-    Write-Host '  sem NOVIDADES: o card do site usa a descricao padrao'
+    Write-Host '  sem NOVIDADES: o card do site mantem as novidades anteriores'
 }
