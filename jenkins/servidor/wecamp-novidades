@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Grava as novidades da versao do RetroArch TIERES para os cards da pagina inicial do WE Camp
+(parametro NOVIDADES do job "release" da Jenkins).
+
+Chamado pelo wecamp-deploy-gate via sudo (usuario deploy). Instalado por criar-usuario-deploy.sh.
+
+  wecamp-novidades <versao>     texto no stdin, UTF-8: uma linha = um paragrafo; vazio = apaga
+
+So aceita a versao do pacote que o atualizador serve agora (linha "pacote" de
+/var/www/arena17/pacote/x64.txt), entao o release chama depois do "publicar ... com-pacote".
+Grava site_settings.novidades_pacote = {"versao", "texto", "at"} como arena17 (o journal do
+SQLite nao pode ficar do root); o site le em app/public.py (package_news) e mostra as
+novidades so enquanto essa for a versao publicada.
+"""
+import json
+import os
+import pwd
+import re
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+DB = "/opt/arena17-downloads/instance/arena17.db"
+MANIFESTO = "/var/www/arena17/pacote/x64.txt"
+CHAVE = "novidades_pacote"
+MAX_BYTES = 8192
+MAX_LINHAS = 20
+MAX_LINHA = 800
+_CONTROLE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def log(msg):
+    print(msg, flush=True)
+    subprocess.run(["logger", "-t", "wecamp-deploy", "--", msg[:900]], check=False)
+
+
+def now():
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def paragrafos(bruto):
+    """Os paragrafos do texto (mesma regra do Get-Novidades da Jenkins). ValueError se invalido."""
+    if len(bruto) > MAX_BYTES:
+        raise ValueError(f"texto com mais de {MAX_BYTES} bytes")
+    try:
+        texto = bruto.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("texto fora do UTF-8")
+    linhas = []
+    for linha in texto.lstrip("\ufeff").splitlines():
+        linha = " ".join(_CONTROLE.sub(" ", linha).split())
+        if linha:
+            linhas.append(linha)
+    if len(linhas) > MAX_LINHAS:
+        raise ValueError(f"{len(linhas)} paragrafos (maximo {MAX_LINHAS})")
+    longa = next((l for l in linhas if len(l) > MAX_LINHA), None)
+    if longa:
+        raise ValueError(f"paragrafo com {len(longa)} caracteres (maximo {MAX_LINHA}): {longa[:60]}...")
+    return linhas
+
+
+def versao_publicada():
+    try:
+        with open(MANIFESTO, encoding="utf-8") as f:
+            for linha in f:
+                campos = linha.rstrip("\r\n").split("\t")
+                if len(campos) >= 2 and campos[0] == "pacote":
+                    m = re.fullmatch(r"RetroArch-1\.16\.0\.FFW\.TIERES\.([0-9]+\.[0-9]+)", campos[1].strip())
+                    return m.group(1) if m else None
+    except OSError:
+        return None
+    return None
+
+
+def main():
+    if len(sys.argv) != 2 or not re.fullmatch(r"[0-9]+\.[0-9]+", sys.argv[1]):
+        log("uso: wecamp-novidades <versao> (ex.: 0.20; texto no stdin)")
+        sys.exit(2)
+    versao = sys.argv[1]
+    try:
+        linhas = paragrafos(sys.stdin.buffer.read(MAX_BYTES + 1))
+    except ValueError as e:
+        log(f"novidades da {versao} recusadas: {e}; nada mudou")
+        sys.exit(2)
+    publicada = versao_publicada()
+    if publicada != versao:
+        log(f"o atualizador serve o pacote {publicada or '(nenhum)'}, nao o {versao}; nada mudou")
+        sys.exit(4)
+
+    valor = json.dumps({"versao": versao, "texto": "\n".join(linhas), "at": now()}, ensure_ascii=False)
+    u = pwd.getpwnam("arena17")
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgid(u.pw_gid)
+            os.setuid(u.pw_uid)
+            con = sqlite3.connect(DB, timeout=30)
+            if linhas:
+                con.execute("INSERT OR REPLACE INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                            (CHAVE, valor, now()))
+            else:
+                con.execute("DELETE FROM site_settings WHERE key = ?", (CHAVE,))
+            con.commit()
+            con.close()
+            os._exit(0)
+        except Exception as e:
+            print(f"erro ao gravar no banco: {e}", flush=True)
+            os._exit(1)
+    _, status = os.waitpid(pid, 0)
+    codigo = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+    if codigo:
+        log(f"novidades da {versao}: nada mudou (codigo {codigo})")
+        sys.exit(codigo)
+    if not linhas:
+        log(f"novidades da {versao}: apagadas (o card fica so com a versao e o link)")
+        return
+    log(f"novidades da {versao}: {len(linhas)} paragrafo(s) no card do site")
+    for linha in linhas:
+        print(f"  > {linha}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

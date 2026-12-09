@@ -1,6 +1,7 @@
 // Release do RetroArch TIERES (job "release" da Jenkins WE Camp).
 //   completo: exe do fork (tag) + DLL do GitHub Release (tag) -> pacotes light/completo/graficos
-//             -> archive.org -> atualizador do site -> deploy do wg-camp (main, com o card novo)
+//             -> archive.org -> atualizador do site (o card da pagina inicial ja segue o pacote)
+//             -> NOVIDADES no card (se preenchido) -> deploy do wg-camp (main)
 //   so-dll:   DLL do GitHub Release -> atualizador -> deploy do wg-camp
 // Vai do inicio ao fim sem parar para perguntar; cada publicacao e simulada antes (e para o job se algo
 // estiver errado). Para conferir sem publicar nada, use ENSAIO.
@@ -19,8 +20,10 @@ pipeline {
                description: 'Tag do kaillera-client que ja tem GitHub Release (o CI compila quando a tag e criada). Ex.: v.TIERES.0.41')
         string(name: 'FORK_REF', defaultValue: '', trim: true,
                description: 'Tag do fork retroarch-k3-ffw (so no modo completo). Ex.: v1.16.0.K.FFW.TIERES.0.19')
+        text(name: 'NOVIDADES', defaultValue: '',
+             description: 'Novidades desta versao no card do RetroArch da pagina inicial do WE Camp (so no modo completo). Uma linha = um paragrafo, texto puro (sem HTML), ate 20 linhas. Em branco: o card fica so com a versao e o link, que ja seguem o pacote publicado.')
         booleanParam(name: 'DEPLOY_WECAMP', defaultValue: true,
-                     description: 'No fim, deploy do wg-camp (main). Faca o merge do card da pagina de downloads no main antes.')
+                     description: 'No fim, deploy do wg-camp (main). A versao e o link do card ja seguem o pacote publicado; o texto fixo do card so muda por commit no main.')
         booleanParam(name: 'ENSAIO', defaultValue: false,
                      description: 'Ensaio: compila, monta os pacotes e simula atualizador e wg-camp, mas nao publica nada (aceita versao ja publicada).')
     }
@@ -32,7 +35,7 @@ pipeline {
                 withCredentials([usernamePassword(credentialsId: 'github-tieres', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
                     powershell '''
                         $e = if ($env:ENSAIO -eq 'true') { @{ Ensaio = $true } } else { @{} }
-                        .\\jenkins\\lib\\release-verificar.ps1 -Modo $env:MODO -DllTag $env:DLL_TAG -ForkRef $env:FORK_REF @e
+                        .\\jenkins\\lib\\release-verificar.ps1 -Modo $env:MODO -DllTag $env:DLL_TAG -ForkRef $env:FORK_REF -Novidades $env:NOVIDADES @e
                     '''
                 }
                 script {
@@ -114,6 +117,18 @@ pipeline {
                         $light = if ($env:MODO -eq 'completo') { $env:LIGHT } else { '' }
                         .\\jenkins\\lib\\publicar-atualizador.ps1 -Versao $env:DLL_TAG -Dlls saida\\dll -Light $light
                     '''
+                }
+            }
+        }
+        stage('Novidades no site') {
+            when {
+                beforeAgent true
+                expression { params.MODO == 'completo' && !params.ENSAIO && params.NOVIDADES?.trim() }
+            }
+            agent any
+            steps {
+                withCredentials([sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
+                    powershell '.\\jenkins\\lib\\publicar-novidades.ps1 -Pacote $env:PACOTE -Texto $env:NOVIDADES'
                 }
             }
         }

@@ -20,6 +20,7 @@ Comandos aceitos:
   site estado                           commit do wg-camp no servidor e envios em andamento
   site <sha40> simular|aplicar [forcar] deploy do wg-camp a partir do GitHub
   broadcaster <versao> <md5> <bytes>    aponta o pacote do broadcaster para essa versao
+  novidades <versao>                    novidades da versao no card do site (texto no stdin; vazio apaga)
 AJUDA
         ;;
     receber)
@@ -48,6 +49,10 @@ AJUDA
     broadcaster)
         if [ "${#a[@]}" -ne 4 ]; then echo "uso: broadcaster <versao> <md5> <bytes>" >&2; exit 2; fi
         exec sudo -n /usr/local/sbin/wecamp-broadcaster-pacote "${a[1]}" "${a[2]}" "${a[3]}"
+        ;;
+    novidades)
+        if [ "${#a[@]}" -ne 2 ]; then echo "uso: novidades <versao> (texto no stdin)" >&2; exit 2; fi
+        exec sudo -n /usr/local/sbin/wecamp-novidades "${a[1]}"
         ;;
     *)
         echo "comando recusado: ${a[0]:-}" >&2

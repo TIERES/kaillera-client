@@ -14,13 +14,15 @@ $ProgressPreference = 'SilentlyContinue'
 function P-Texto($n, $padrao, $desc) { @{ T = 'hudson.model.StringParameterDefinition'; N = $n; V = $padrao; D = $desc } }
 function P-Bool($n, $padrao, $desc) { @{ T = 'hudson.model.BooleanParameterDefinition'; N = $n; V = $padrao; D = $desc } }
 function P-Escolha($n, $opcoes, $desc) { @{ T = 'hudson.model.ChoiceParameterDefinition'; N = $n; O = $opcoes; D = $desc } }
+function P-TextoLongo($n, $desc) { @{ T = 'hudson.model.TextParameterDefinition'; N = $n; V = ''; D = $desc } }
 
 $jobs = [ordered]@{
     'release' = @{ D = 'Release do RetroArch TIERES: exe + DLL -> pacotes -> archive.org -> atualizador -> wg-camp, do inicio ao fim sem parar (ENSAIO so confere, sem publicar).'
         P = @((P-Escolha 'MODO' @('completo', 'so-dll') 'completo: exe + DLL + pacotes + archive.org + atualizador. so-dll: so o DLL no atualizador.'),
               (P-Texto 'DLL_TAG' '' 'Tag do kaillera-client que ja tem GitHub Release. Ex.: v.TIERES.0.41'),
               (P-Texto 'FORK_REF' '' 'Tag do fork (so no modo completo). Ex.: v1.16.0.K.FFW.TIERES.0.19'),
-              (P-Bool 'DEPLOY_WECAMP' 'true' 'No fim, deploy do wg-camp (main). Faca o merge do card no main antes.'),
+              (P-TextoLongo 'NOVIDADES' 'Novidades desta versao no card do RetroArch da pagina inicial do WE Camp (so no modo completo). Uma linha = um paragrafo, texto puro (sem HTML), ate 20 linhas. Em branco: o card fica so com a versao e o link, que ja seguem o pacote publicado.'),
+              (P-Bool 'DEPLOY_WECAMP' 'true' 'No fim, deploy do wg-camp (main). A versao e o link do card ja seguem o pacote publicado; o texto fixo do card so muda por commit no main.'),
               (P-Bool 'ENSAIO' 'false' 'Ensaio: compila, monta os pacotes e simula atualizador e wg-camp, mas nao publica nada.')) }
     'broadcaster' = @{ D = 'Versao nova do WE Camp Broadcaster: DLL + exe dos branches do broadcaster -> zip -> archive.org -> site.'
         P = @((P-Texto 'VERSAO' '' 'Em branco: a data de hoje (aaaa.MM.dd, depois -2, -3...)'),

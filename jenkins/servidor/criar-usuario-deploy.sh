@@ -2,11 +2,12 @@
 # Cria (ou atualiza) o usuario "deploy" no servidor kaillera para a Jenkins WE Camp, sem shell
 # nem sudo geral:
 #   - a chave dele so roda /usr/local/bin/wecamp-deploy-gate (receber, listar, limpar, publicar,
-#     site, broadcaster - veja o arquivo);
-#   - o sudo dele so roda os 3 programas de /usr/local/sbin instalados aqui:
+#     site, broadcaster, novidades - veja o arquivo);
+#   - o sudo dele so roda os 4 programas de /usr/local/sbin instalados aqui:
 #       wecamp-publicar           atualizador do DLL/pacote (copias root dos publish_*.sh)
 #       wecamp-deploy-site        deploy do wg-camp a partir de um commit do GitHub
 #       wecamp-broadcaster-pacote aponta o pacote do broadcaster no site
+#       wecamp-novidades          novidades da versao no card do RetroArch no site
 #
 # Uso (como root, com os arquivos desta pasta ao lado):
 #   bash criar-usuario-deploy.sh ["<chave publica ssh-ed25519 ...>"]
@@ -21,7 +22,7 @@ SUDOERS=/etc/sudoers.d/wecamp-deploy
 AUTH=/home/deploy/.ssh/authorized_keys
 
 [ "$(id -u)" = 0 ] || { echo "rode como root" >&2; exit 1; }
-for f in wecamp-deploy-gate wecamp-publicar wecamp-deploy-site wecamp-broadcaster-pacote; do
+for f in wecamp-deploy-gate wecamp-publicar wecamp-deploy-site wecamp-broadcaster-pacote wecamp-novidades; do
     [ -f "$AQUI/$f" ] || { echo "falta $AQUI/$f" >&2; exit 1; }
 done
 
@@ -61,17 +62,18 @@ instalar_bin wecamp-deploy-gate        /usr/local/bin/wecamp-deploy-gate
 instalar_bin wecamp-publicar           /usr/local/sbin/wecamp-publicar
 instalar_bin wecamp-deploy-site        /usr/local/sbin/wecamp-deploy-site
 instalar_bin wecamp-broadcaster-pacote /usr/local/sbin/wecamp-broadcaster-pacote
+instalar_bin wecamp-novidades          /usr/local/sbin/wecamp-novidades
 python3 -c "import ast,sys; [ast.parse(open(p).read(), p) for p in sys.argv[1:]]" \
-    /usr/local/sbin/wecamp-deploy-site /usr/local/sbin/wecamp-broadcaster-pacote
+    /usr/local/sbin/wecamp-deploy-site /usr/local/sbin/wecamp-broadcaster-pacote /usr/local/sbin/wecamp-novidades
 bash -n /usr/local/bin/wecamp-deploy-gate
 bash -n /usr/local/sbin/wecamp-publicar
 
 # ---------- sudoers (conferido pelo visudo antes de entrar) ----------
 cat > "$SUDOERS.novo" <<'SUDO_EOF'
-# Usuario da Jenkins WE Camp: so pode rodar estes 3 programas.
+# Usuario da Jenkins WE Camp: so pode rodar estes 4 programas.
 # Gerado por /usr/local/lib/wecamp-deploy/servidor/criar-usuario-deploy.sh
 Defaults:deploy !requiretty
-deploy ALL=(root) NOPASSWD: /usr/local/sbin/wecamp-publicar, /usr/local/sbin/wecamp-deploy-site, /usr/local/sbin/wecamp-broadcaster-pacote
+deploy ALL=(root) NOPASSWD: /usr/local/sbin/wecamp-publicar, /usr/local/sbin/wecamp-deploy-site, /usr/local/sbin/wecamp-broadcaster-pacote, /usr/local/sbin/wecamp-novidades
 SUDO_EOF
 chmod 440 "$SUDOERS.novo"
 visudo -cf "$SUDOERS.novo" >/dev/null || { rm -f "$SUDOERS.novo"; echo "sudoers invalido; nada mudou no sudo" >&2; exit 1; }

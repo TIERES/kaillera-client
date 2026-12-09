@@ -1,11 +1,12 @@
 <#
 Primeira etapa do release: confere os parametros antes de compilar qualquer coisa.
-  release-verificar.ps1 -Modo completo|so-dll -DllTag v.TIERES.0.41 [-ForkRef v1.16.0.K.FFW.TIERES.0.19]
+  release-verificar.ps1 -Modo completo|so-dll -DllTag v.TIERES.0.41 [-ForkRef v1.16.0.K.FFW.TIERES.0.19] [-Novidades <texto>]
 #>
 param(
     [Parameter(Mandatory)][ValidateSet('completo', 'so-dll')][string]$Modo,
     [Parameter(Mandatory)][string]$DllTag,
     [string]$ForkRef,
+    [string]$Novidades,
     [switch]$Ensaio
 )
 . "$PSScriptRoot\Comum.ps1"
@@ -39,3 +40,13 @@ $atual = (& curl.exe -s -f "$Script:Site/updates/pacote/x64.txt") -join "`n"
 $dllSite = ((& curl.exe -s -f "$Script:Site/updates/latest?arch=x64") -join '').Split("`t")[0]
 Write-Host "  site hoje: DLL $dllSite, pacote $(([regex]::Match($atual, '(?m)^pacote\t(.+)$')).Groups[1].Value)"
 if ($dllSite -eq $DllTag -and $Modo -eq 'so-dll') { Write-Warning "o site ja serve $DllTag" }
+
+$linhas = Get-Novidades $Novidades
+if ($linhas.Count -and $Modo -ne 'completo') {
+    Write-Warning 'NOVIDADES so vale no modo completo (sao da versao do pacote); no so-dll o texto e ignorado'
+} elseif ($linhas.Count) {
+    Write-Host "  novidades para o card do site ($($linhas.Count) paragrafo(s)):"
+    $linhas | ForEach-Object { Write-Host "    > $_" }
+} elseif ($Modo -eq 'completo') {
+    Write-Host '  sem NOVIDADES: o card do site fica so com a versao e o link'
+}

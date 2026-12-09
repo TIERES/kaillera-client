@@ -33,9 +33,12 @@ Antes:
 1. **DLL**: crie a tag `v.TIERES.0.N` no kaillera-client. O CI do GitHub compila e publica o Release.
 2. **Fork** (modo completo): commit "Versão 1.16.0.K.FFW.TIERES.0.N" (version.all etc.) e tag
    `v1.16.0.K.FFW.TIERES.0.N` no retroarch-k3-ffw.
-3. **Card**: o texto da página de downloads do wg-camp é escrito à mão; faça o merge no `main`.
+3. **Card**: não precisa mexer. A versão, os links do archive.org e o plugin dos cards da página inicial
+   seguem o pacote que o atualizador serve (`public.published_package` no wg-camp). As novidades da
+   versão vão no parâmetro `NOVIDADES`. Só o texto fixo do card (a lista de recursos) muda por commit no `main`.
 
-Depois rode o job `release` com `MODO`, `DLL_TAG` e `FORK_REF`:
+Depois rode o job `release` com `MODO`, `DLL_TAG`, `FORK_REF` e, se quiser, `NOVIDADES`: uma linha por
+parágrafo, texto puro. O card mostra "Novidades da 0.N: ..." enquanto a 0.N for a versão publicada.
 
 | Etapa | |
 |---|---|
@@ -45,6 +48,7 @@ Depois rode o job `release` com `MODO`, `DLL_TAG` e `FORK_REF`:
 | Pacotes | base = pacote que o site serve hoje (archive.org, cache em `C:\Jenkins\cache`), troca exe + DLL, roda o `empacotar.ps1` do fork, confere o light, compara os gráficos, Defender |
 | archive.org | envia light + completo (+ gráficos que mudaram) e espera o md5 |
 | Atualizador (simulação) → Atualizador | mesmo cálculo do `deploy/publish_release.sh`; envia só o que o site não tem |
+| Novidades no site | só com `NOVIDADES` no modo completo: grava o texto para a versão nova (o Conferir já mostra os parágrafos) |
 | wg-camp (simulação) → wg-camp | deploy do `main` (o card novo) |
 
 Com `ENSAIO`, o job compila, monta os pacotes e simula o atualizador e o wg-camp, sem publicar nada.
@@ -54,7 +58,7 @@ O post no Telegram continua com o Walter.
 ## Servidor (kaillera)
 
 A Jenkins entra como `deploy`, um usuário sem shell. A chave dele só roda `/usr/local/bin/wecamp-deploy-gate`
-(`ajuda` lista os comandos), e o sudo só permite três programas root:
+(`ajuda` lista os comandos), e o sudo só permite quatro programas root:
 
 - `wecamp-publicar`: atualizador. Usa cópias root dos `publish_update.sh`/`publish_pacote.sh` e confere
   a versão dentro das DLLs.
@@ -65,6 +69,8 @@ A Jenkins entra como `deploy`, um usuário sem shell. A chave dele só roda `/us
   ou se houver erro de sintaxe; espera se houver envio ao archive.org em andamento.
 - `wecamp-broadcaster-pacote`: aponta o "Baixar a última versão" de `/admin/transmissoes`
   depois de conferir o md5 no archive.org.
+- `wecamp-novidades <versao>`: grava as novidades (stdin) em `site_settings.novidades_pacote`.
+  Só aceita a versão do pacote que o atualizador serve. Com o texto vazio, apaga as novidades.
 
 Instalação/atualização (como root no kaillera, com os arquivos de `servidor/` numa pasta):
 `bash criar-usuario-deploy.sh ["<chave pública>"]`. Rode de novo quando mudar algum arquivo de
