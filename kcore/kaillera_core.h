@@ -52,14 +52,24 @@ bool kaillera_is_game_running();
 void kaillera_retryconnect_send_select(const char* session_id, unsigned short session_id_len);
 void kaillera_retryconnect_send_control(int action, int frame_index);
 void kaillera_retryconnect_send_nak();
+void kaillera_retryconnect_send_request(const char* session_id, const char* when);
+void kaillera_retryconnect_send_track(int frames, unsigned long long hash);
+void kaillera_retryconnect_send_points(const void* payload, unsigned short len);
+void kaillera_retryconnect_send_choice(int frame, bool timeline, const char* supplier);
 
 // fromUser is the sender's username (never our own - the server doesn't echo
 // notifications back to their sender, see RetryConnectAction.kt). session_id
 // is NOT NUL-terminated on the wire; kaillera_core.cpp copies it into a
 // NUL-terminated buffer no larger than 63 chars before calling back.
-void kaillera_retryconnect_select_callback(char* fromUser, char* session_id);
+// chooser: who picks the point (a SELECT from a host with the list), else "".
+void kaillera_retryconnect_select_callback(char* fromUser, char* session_id, const char* chooser);
 void kaillera_retryconnect_control_callback(char* fromUser, int action, int frame_index);
 void kaillera_retryconnect_nak_callback(char* fromUser);
+// choose: the requester's version lists the points for it to pick.
+void kaillera_retryconnect_request_callback(char* fromUser, const char* session_id, const char* when, bool choose);
+void kaillera_retryconnect_track_callback(char* fromUser, int frames, unsigned long long hash);
+void kaillera_retryconnect_points_callback(char* fromUser, const unsigned char* payload, int len);
+void kaillera_retryconnect_choice_callback(char* fromUser, int frame, bool timeline, const char* supplier);
 
 // Non-blocking drain of pending instructions, RETRYCON included - no-op
 // (false, no socket work) when there's no retry-connect session active.

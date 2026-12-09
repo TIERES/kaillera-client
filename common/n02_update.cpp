@@ -875,7 +875,7 @@ static DWORD WINAPI DownloadThread(LPVOID param) {
 		FileSink sink;
 		sink.file = CreateFileW(neu, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 		if (sink.file == INVALID_HANDLE_VALUE) {
-			JobError(job, L"sem permiss\u00e3o para gravar na pasta do RetroArch (%S)", pf->path);
+			JobError(job, L"sem permissao para gravar na pasta do RetroArch (%S)", pf->path);
 			return 0;
 		}
 		sink.got = 0;
@@ -904,15 +904,15 @@ static DWORD WINAPI DownloadThread(LPVOID param) {
 			return 0;
 		}
 		if (sink.writeFailed) {
-			JobError(job, L"n\u00e3o foi poss\u00edvel gravar %S (disco cheio?)", pf->path);
+			JobError(job, L"nao foi possivel gravar %S (disco cheio?)", pf->path);
 			return 0;
 		}
 		if (status == 0) {
-			JobError(job, L"a conex\u00e3o com o WE Camp caiu ao baixar %S", pf->path);
+			JobError(job, L"a conexao com o WE Camp caiu ao baixar %S", pf->path);
 			return 0;
 		}
 		if (status != 200) {
-			_snwprintf(job->error, 256, L"o WE Camp n\u00e3o tem o arquivo %S (HTTP %d)", pf->path, status);
+			_snwprintf(job->error, 256, L"o WE Camp nao tem o arquivo %S (HTTP %d)", pf->path, status);
 			job->error[255] = 0;
 			return 0;
 		}
@@ -1320,25 +1320,25 @@ static int AskPackageUpdate(const Package* pkg, int cmp, long long total) {
 	wchar_t msg[2048];
 	if (cmp > 0) {
 		_snwprintf(msg, 2048,
-			L"Uma nova vers\u00e3o do RetroArch TIERES est\u00e1 dispon\u00edvel:\n\n"
+			L"Uma nova versao do RetroArch TIERES esta disponivel:\n\n"
 			L"  Atual: %S\n  Nova:  %S%s\n\n"
-			L"Arquivos que v\u00e3o ser atualizados (%s):\n%s\n"
+			L"Arquivos que vao ser atualizados (%s):\n%s\n"
 			L"Deseja baixar e atualizar agora? O RetroArch vai fechar e abrir de novo sozinho no final.",
 			N02_VERSION, pkg->version, name, size, files);
 	} else if (cmp == 0) {
 		_snwprintf(msg, 2048,
-			L"H\u00e1 arquivos novos do RetroArch TIERES %S%s para baixar (%s):\n\n%s\n"
+			L"Ha arquivos novos do RetroArch TIERES %S%s para baixar (%s):\n\n%s\n"
 			L"Deseja baixar e atualizar agora? O RetroArch vai fechar e abrir de novo sozinho no final.",
 			pkg->version, name, size, files);
 	} else {
 		// the package's DLL is older than this one: its version means nothing here
 		_snwprintf(msg, 2048,
-			L"H\u00e1 arquivos novos do RetroArch TIERES%s para baixar (%s):\n\n%s\n"
+			L"Ha arquivos novos do RetroArch TIERES%s para baixar (%s):\n\n%s\n"
 			L"Deseja baixar e atualizar agora? O RetroArch vai fechar e abrir de novo sozinho no final.",
 			name, size, files);
 	}
 	msg[2047] = 0;
-	return MessageBoxW(NULL, msg, L"Atualiza\u00e7\u00e3o dispon\u00edvel", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST);
+	return MessageBoxW(NULL, msg, L"Atualizacao disponivel", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST);
 }
 
 // True when this DLL's version is the one the DLL-only channel publishes
@@ -1449,10 +1449,10 @@ static PackageResult CheckPackageUpdate(const wchar_t* dllPath) {
 		if (wcscmp(job.error, L"cancelado") != 0) {
 			wchar_t msg[512];
 			_snwprintf(msg, 512,
-				L"N\u00e3o foi poss\u00edvel baixar a atualiza\u00e7\u00e3o: %s.\n\n"
+				L"Nao foi possivel baixar a atualizacao: %s.\n\n"
 				L"Nada foi alterado. Tente de novo mais tarde.", job.error);
 			msg[511] = 0;
-			MessageBoxW(NULL, msg, L"Atualiza\u00e7\u00e3o", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+			MessageBoxW(NULL, msg, L"Atualizacao", MB_OK | MB_ICONWARNING | MB_TOPMOST);
 		}
 		return PACKAGE_HANDLED;
 	}
@@ -1462,25 +1462,25 @@ static PackageResult CheckPackageUpdate(const wchar_t* dllPath) {
 		DeleteNewFiles(dir, &pkg);
 		wchar_t msg[768];
 		_snwprintf(msg, 768,
-			L"N\u00e3o foi poss\u00edvel instalar a atualiza\u00e7\u00e3o: o arquivo %S est\u00e1 em uso ou a pasta "
-			L"n\u00e3o permite altera\u00e7\u00f5es.\n\nNada foi alterado. Feche outros RetroArch abertos e tente de novo, "
-			L"ou baixe a vers\u00e3o light no site do WE Camp.", failed);
+			L"Nao foi possivel instalar a atualizacao: o arquivo %S esta em uso ou a pasta "
+			L"nao permite alteracoes.\n\nNada foi alterado. Feche outros RetroArch abertos e tente de novo, "
+			L"ou baixe a versao light no site do WE Camp.", failed);
 		msg[767] = 0;
-		MessageBoxW(NULL, msg, L"Atualiza\u00e7\u00e3o", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+		MessageBoxW(NULL, msg, L"Atualizacao", MB_OK | MB_ICONWARNING | MB_TOPMOST);
 		return PACKAGE_HANDLED;
 	}
 
 	MessageBoxW(NULL,
-		L"Atualiza\u00e7\u00e3o instalada!\n\nO RetroArch vai fechar e abrir de novo para usar a nova vers\u00e3o.",
-		L"Atualiza\u00e7\u00e3o", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+		L"Atualizacao instalada!\n\nO RetroArch vai fechar e abrir de novo para usar a nova versao.",
+		L"Atualizacao", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
 	if (FindRetroArchWindow() != NULL && StartRelauncher(dllPath)) {
 		// Kaillera's window doesn't open (kailleraSelectServerDialog checks
 		// this); the relauncher closes RetroArch normally and reopens it.
 		g_restart_pending = true;
 	} else {
 		MessageBoxW(NULL,
-			L"N\u00e3o foi poss\u00edvel reiniciar o RetroArch sozinho. Feche e abra o RetroArch para usar a nova vers\u00e3o.",
-			L"Atualiza\u00e7\u00e3o", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+			L"Nao foi possivel reiniciar o RetroArch sozinho. Feche e abra o RetroArch para usar a nova versao.",
+			L"Atualizacao", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
 	}
 	return PACKAGE_HANDLED;
 }
@@ -1637,8 +1637,8 @@ extern "C" __declspec(dllexport) void CALLBACK kailleraUpdateReopenW(HWND, HINST
 	CloseHandle(process);
 	if (!reopened && alive)
 		MessageBoxW(NULL,
-			L"A nova vers\u00e3o do Kaillera foi instalada.\n\nAbra o Kaillera de novo (menu Kaillera Netplay) para us\u00e1-la.",
-			L"Atualiza\u00e7\u00e3o", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+			L"A nova versao do Kaillera foi instalada.\n\nAbra o Kaillera de novo (menu Kaillera Netplay) para usa-la.",
+			L"Atualizacao", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
 }
 
 #endif // _WIN64

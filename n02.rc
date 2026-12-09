@@ -296,6 +296,21 @@ BEGIN
     LTEXT           "- Continuar a partida (liberar os controles): Enter, com o jogo pausado",IDC_STATIC,14,231,339,10
 END
 
+RETRYCONNECT_POINTS_DLG DIALOGEX 0, 0, 460, 286
+STYLE DS_SETFONT | DS_MODALFRAME | DS_NOIDLEMSG | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Reconectar - escolha o ponto"
+FONT 8, "MS Sans Serif", 0, 0, 0x0
+BEGIN
+    LTEXT           "Pontos salvos desta partida (o mais novo primeiro). Clique na miniatura para ver a imagem maior.",IDC_RCP_HINT,7,7,446,10
+    CONTROL         "List1",LV_RCPOINTS,"SysListView32",LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | WS_BORDER | WS_TABSTOP,7,20,446,178
+    LTEXT           "",IDC_RCP_STATUS,7,202,446,10
+    CONTROL         "Reconectar por timeline",CHK_RCP_TIMELINE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,216,446,10
+    LTEXT           "Com a timeline, o replay abre pausado no ponto escolhido (ou no inicio) e o dono da sala acelera/pausa ate o momento certo e aperta Enter - a tela dos outros PCs acompanha a dele. Sem ela, a partida continua sozinha no ponto depois da contagem.",IDC_RCP_TIMELINE_HINT,19,228,434,26
+    PUSHBUTTON      "Ver imagem",BTN_RCP_VIEW,7,262,60,16
+    DEFPUSHBUTTON   "Reconectar",IDOK,333,262,60,16
+    PUSHBUTTON      "Cancelar",IDCANCEL,399,262,54,16
+END
+
 N02_ERRORDLG DIALOGEX 0, 0, 270, 151
 STYLE DS_ABSALIGN | DS_SETFONT | DS_NOIDLEMSG | DS_SETFOREGROUND | DS_NOFAILCREATE | DS_CENTER | WS_CAPTION
 CAPTION "Exception"

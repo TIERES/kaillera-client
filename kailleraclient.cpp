@@ -11,6 +11,7 @@
 #include "p2p_ui.h"
 #include "kaillera_ui.h"
 #include "kcore/kaillera_retryconnect.h"
+#include "kcore/k_instruction.h" // RC_ACTION_*
 #include "player.h"
 #include "common/krec_reader.h"
 
@@ -189,6 +190,9 @@ static int g_game_mc_slots[2] = { N02_MEMCARD_CHOICE_NONE, N02_MEMCARD_CHOICE_NO
 // friendly results come from it, and whoever leaves mid-game loses triple XP
 // there (Walter, 2026-11-07). Frames since the game started, -1 = no notice.
 static volatile LONG g_game_notice_frame = -1;
+// The game starting now is a Reconectar (kaillera_retryconnect_active() only
+// lasts until it goes live): no notices on its screen after the countdown.
+static bool g_game_reconnect = false;
 #define N02_ACCOUNT_NOTICE_FRAME 300
 #define N02_FINISH_NOTICE_FRAME 480
 #define N02_FINISH_NOTICE "joguem ate o fim! Quem sai no meio de um jogo perde o triplo de XP."
@@ -412,7 +416,11 @@ static void PrepareAccountNotice(int players) {
 		else
 			kaillera_ui_gdebug((char*)"* %s", g_account_notice[i]);
 	}
-	InterlockedExchange(&g_game_notice_frame, 0);
+	// Not on a Reconectar's screen: the match's own start showed it already,
+	// and here it came a few seconds after the countdown, over the game coming
+	// back (Walter, 2026-12-08: "remova os avisos apos a contagem").
+	if (!g_game_reconnect)
+		InterlockedExchange(&g_game_notice_frame, 0);
 }
 
 int WINAPI _gameCallback(char *game, int player, int numplayers){
@@ -423,6 +431,12 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 	strncpy(GameName, (game != NULL) ? game : "", sizeof(GameName) - 1);
 	GameName[sizeof(GameName) - 1] = 0;
 
+	// Reconectar's saved points: this game's input from its first frame, the
+	// same records the stream below starts with.
+	kaillera_resume_game_start(GameName);
+	kaillera_retryconnect_game_start(numplayers);
+	g_game_reconnect = kaillera_retryconnect_active();
+
 	// The live game's memory card slots, before anything below asks
 	// (CurrentGameMcSlots()). P2P works them out now - the chat that came in
 	// with the other end's "Ready" was delivered after it (p2p_core).
@@ -432,6 +446,7 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 	else if (get_active_mode_index() == 0)
 		p2p_GetGameMcSlots(g_game_mc_slots);
 	PrepareAccountNotice(numplayers);
+	n02_live_clear_notice();
 
 	const int noMemcard = CurrentGameNoMemcard();
 	const char* memcardMarker = noMemcard ? N02_MEMCARD_MARKER_ON : N02_MEMCARD_MARKER_OFF;
@@ -497,6 +512,8 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 		active_mod.ConfigureStream();
 		char ownerName[64];
 		active_mod.GetOwnerName(ownerName, sizeof(ownerName));
+		// A Reconectar's game says which replay it continues (WE Camp lists it for the next Reconectar).
+		n02_stream_set_resume_of(kaillera_retryconnect_active() ? kaillera_retryconnect_session_id() : NULL);
 		n02_stream_start_session(infos_copy.appName, GameName, player, numplayers, recording_player_names, ownerName);
 		// Same first record for spectators and the online replay.
 		n02_stream_push_chat(N02_MEMCARD_MARKER_NICK, memcardMarker);
@@ -511,6 +528,47 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 
 }
 
+	// Text for the emulator's screen in plain ASCII (Walter, 2026-12-08: "algumas
+	// possuem acento e nao sao exibidas"). The Kaillera server's own messages
+	// ("Dessincronizacao detectada! Jogador largou um pacote") and the players'
+	// chat come in the ANSI code page, which RetroArch's on-screen chat reads as
+	// UTF-8 - "Dessincroniza??o"; WE Camp's notices are UTF-8. An accented letter
+	// loses its accent; anything else outside ASCII becomes '?'.
+	static void N02AsciiFold(const char* in, char* out, int cap) {
+		bool ascii = true;
+		for (const unsigned char* p = (const unsigned char*)in; *p && ascii; p++)
+			ascii = *p < 0x80;
+		if (ascii) {
+			strncpy(out, in, cap - 1);
+			out[cap - 1] = 0;
+			return;
+		}
+		wchar_t w[1024];
+		if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in, -1, w, 1024) == 0
+				&& MultiByteToWideChar(1252, 0, in, -1, w, 1024) == 0) {
+			out[0] = 0;
+			return;
+		}
+		w[1023] = 0;
+		// U+00C0..U+00FF
+		static const char latin[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+		int o = 0;
+		for (int i = 0; w[i] != 0 && o < cap - 4; i++) {
+			wchar_t c = w[i];
+			if (c < 0x80) out[o++] = (char)c;
+			else if (c >= 0xC0 && c <= 0xFF) out[o++] = latin[c - 0xC0];
+			else if (c == 0x2026) { out[o++] = '.'; out[o++] = '.'; out[o++] = '.'; }
+			else if (c == 0xBA || c == 0xB0) out[o++] = 'o';
+			else if (c == 0xAA) out[o++] = 'a';
+			else if (c == 0xA0) out[o++] = ' ';
+			else if (c == 0x2018 || c == 0x2019 || c == 0xB4) out[o++] = '\'';
+			else if (c == 0x201C || c == 0x201D || c == 0xAB || c == 0xBB) out[o++] = '"';
+			else if (c == 0x2013 || c == 0x2014 || c == 0xB7) out[o++] = '-';
+			else out[o++] = '?';
+		}
+		out[o] = 0;
+	}
+
 	void WINAPI _chatReceivedCallback(char *nick, char *text){
 		if (out != INVALID_HANDLE_VALUE) {
 			RecordingBuffer.put_char(8);
@@ -524,8 +582,13 @@ int WINAPI _gameCallback(char *game, int player, int numplayers){
 			}
 		}
 		n02_stream_push_chat(nick, text);
-		if (infos_copy.chatReceivedCallback)
-			infos_copy.chatReceivedCallback(nick, text);
+		// The replay and the stream keep the text as it came; the nick too (RetroArch
+		// matches the [SYNC] lines' nick to the game's players).
+		if (infos_copy.chatReceivedCallback) {
+			char shown[1024];
+			N02AsciiFold(text, shown, sizeof(shown));
+			infos_copy.chatReceivedCallback(nick, shown);
+		}
 	}
 	void WINAPI _clientDroppedCallback(char *nick, int playernb){
 		if (out != INVALID_HANDLE_VALUE) {
@@ -764,7 +827,10 @@ extern "C" {
 	void KAILLERA_DLLEXP kailleraShutdown(){
 		// Placar ao vivo: the match being played (no final yet) is interrupted.
 		n02_live_left();
-		kaillera_retryconnect_game_ended();
+		kaillera_retryconnect_game_ended(false);
+		// A saved point still being written: its thread runs this DLL's code,
+		// which goes away right after this returns.
+		kaillera_resume_wait();
 		// Kaillera closed during a match (its window shut, so the game never
 		// ended through kailleraEndGame): stop watching the cards and send
 		// what they have now, instead of a watcher running on forever.
@@ -913,13 +979,30 @@ extern "C" {
 			if (g_game_notice_frame >= 0) {
 				LONG frame = ++g_game_notice_frame;
 				if (frame == N02_ACCOUNT_NOTICE_FRAME && infos_copy.chatReceivedCallback)
-					for (int i = 0; i < g_account_notice_lines; i++)
-						infos_copy.chatReceivedCallback((char*)"WE Camp", g_account_notice[i]);
+					for (int i = 0; i < g_account_notice_lines; i++) {
+						char shown[256]; // the nicks in it may have accents
+						N02AsciiFold(g_account_notice[i], shown, sizeof(shown));
+						infos_copy.chatReceivedCallback((char*)"WE Camp", shown);
+					}
 				if (frame >= N02_FINISH_NOTICE_FRAME) {
 					g_game_notice_frame = -1;
 					if (g_account_notice_all && infos_copy.chatReceivedCallback)
 						infos_copy.chatReceivedCallback((char*)"WE Camp", (char*)N02_FINISH_NOTICE);
 				}
+			}
+			// WE Camp's notices (its answer to a state - n02_live.h): what the
+			// match counts for, and the end that left the tie tied (what to play now).
+			char notice[N02_LIVE_NOTICE_LINES][N02_LIVE_NOTICE_LEN];
+			bool noticeFinal = false;
+			int noticeLines = n02_live_take_notice(notice, &noticeFinal);
+			// A Reconectar: what the match counts for showed at its own start,
+			// and here it lands right after the countdown - only the end's.
+			if (g_game_reconnect && !noticeFinal)
+				noticeLines = 0;
+			for (int i = 0; i < noticeLines && infos_copy.chatReceivedCallback; i++) {
+				char shown[N02_LIVE_NOTICE_LEN * 3]; // UTF-8 from WE Camp ("A prorrogacao e os penaltis...")
+				N02AsciiFold(notice[i], shown, sizeof(shown));
+				infos_copy.chatReceivedCallback((char*)"WE Camp", shown);
 			}
 #ifdef KAILLERA
 
@@ -934,6 +1017,7 @@ extern "C" {
 				RecordingBuffer.write();
 			}
 			n02_stream_push_frame(values, siz);
+			kaillera_resume_track(values, siz); // the same record, for Reconectar's saved points
 			return siz;
 
 #else
@@ -958,7 +1042,8 @@ extern "C" {
 		n02_live_left();
 		// Reconectar: the resumed match is over - or, if the host never
 		// released the controls, the attempt is cancelled on WE Camp.
-		kaillera_retryconnect_game_ended();
+		kaillera_retryconnect_game_ended(true);
+		kaillera_resume_game_end();
 #ifdef KAILLERA
 #ifdef RECORDER
 		close_recording();
@@ -1548,7 +1633,14 @@ extern "C" {
 		char sha[2][65];
 		if (kaillera_retryconnect_active()) {
 			kaillera_retryconnect_mconline(sha);
-			return McPrepareFromMarker(dir, sha);
+			int prepared = McPrepareFromMarker(dir, sha);
+			// The resumed match's own replay says the same, or its next
+			// Reconectar went with each PC's own card - not the same on both
+			// ("risco de DESYNC - diferente: memory card", TUTORIAL x TIERES,
+			// 2026-12-03).
+			if (prepared > 0)
+				McWriteMarker(sha[0], sha[1]);
+			return prepared;
 		}
 		if (get_active_mode_index() == 2 || player_is_watching()) {
 			player_get_mconline(sha);
@@ -1664,8 +1756,31 @@ extern "C" {
 	   *outAction/*outFrameIndex exactly once per remote action received; 0
 	   when there's nothing new. */
 	int KAILLERA_DLLEXP kailleraRetryConnectPoll(int* outAction, int* outFrameIndex){
+		// Whether this game's end already got its RESUME (see below).
+		static bool end_resume_sent = false;
 		kaillera_retryconnect_pump();
-		return kaillera_retryconnect_poll(outAction, outFrameIndex) ? 1 : 0;
+		if (kaillera_retryconnect_poll(outAction, outFrameIndex))
+			return 1;
+		if (KSSDFA.state == 2) {
+			end_resume_sent = false;
+			return 0;
+		}
+		// The game is over (Drop, Leave, the room closed): RetroArch only
+		// notices in its next kailleraModifyPlayValues(), which it doesn't
+		// call while paused - so a Reconectar player paused waiting for the
+		// host stayed paused for good, the room already gone (2026-11-30).
+		// RESUME brings it back to a frame, whose kailleraModifyPlayValues()
+		// returns -1 and ends the game the usual way. RetroArch polls this
+		// during a game only; running, the RESUME changes nothing.
+		// ONCE per game: RetroArch drains this in a loop until it returns 0
+		// (while (poll) dispatch) - answering every call froze it on the
+		// spot, on both PCs (v3 test, 2026-11-30).
+		if (end_resume_sent)
+			return 0;
+		end_resume_sent = true;
+		if (outAction) *outAction = RC_ACTION_RESUME;
+		if (outFrameIndex) *outFrameIndex = 0;
+		return 1;
 	}
 
 	/* True for every client (host or peer) while a retry-connect session is
@@ -1700,6 +1815,18 @@ extern "C" {
 		return kaillera_retryconnect_download_state(outBuffer, bufferCap, outFrameIndex);
 	}
 
+	/* A Reconectar that opens at the match's saved point goes live by itself
+	   (kcore/kaillera_retryconnect.h). A player's PC calls StateLoaded once
+	   it loaded the state kailleraRetryConnectDownloadState() gave it (that
+	   frame); the host, paused on that state, starts the go-live countdown
+	   once AllLoaded(frame) is 1. */
+	void KAILLERA_DLLEXP kailleraRetryConnectStateLoaded(int frame_index){
+		kaillera_retryconnect_state_loaded(frame_index);
+	}
+	int KAILLERA_DLLEXP kailleraRetryConnectAllLoaded(int frame_index){
+		return kaillera_retryconnect_all_loaded(frame_index) ? 1 : 0;
+	}
+
 	/* Host-only local rewind support (toolbar "Rebobinar" button) - see
 	   kcore/kaillera_retryconnect.h's own doc comments for the exact 3-step
 	   flow these are meant to be used in (restore a local checkpoint, seek,
@@ -1709,6 +1836,47 @@ extern "C" {
 	}
 	int KAILLERA_DLLEXP kailleraRetryConnectGetTotalFrames(){
 		return kaillera_retryconnect_get_total_frames();
+	}
+
+	/* Reconectar's saved points (kcore/kaillera_retryconnect.h). Mark: the
+	   input frames of this game so far - taken right after RetroArch
+	   serializes a restore point. Save: that point, once every PC confirmed
+	   it (state, then the picture + trailer; returns 1 if written). */
+	int KAILLERA_DLLEXP kailleraResumePointMark(){
+		return kaillera_resume_mark();
+	}
+	int KAILLERA_DLLEXP kailleraResumePointSave(int frame, const void* state, int stateSize, const void* image, int imageSize){
+		return kaillera_resume_save(frame, state, stateSize, image, imageSize) ? 1 : 0;
+	}
+	/* Three points per match (2026-12-08): slot 0 the newest, 1-2 older ones;
+	   clock: retroarch-k3's rc_point_clock_t (the match's clock and score then,
+	   clockSize bytes - fewer than ResumeClock are zero-filled). */
+	int KAILLERA_DLLEXP kailleraResumePointSave2(int frame, const void* state, int stateSize, const void* image, int imageSize,
+			const void* clock, int clockSize, int slot){
+		ResumeClock c;
+		memset(&c, 0, sizeof(c));
+		if (clock != NULL && clockSize > 0)
+			memcpy(&c, clock, clockSize < (int)sizeof(c) ? clockSize : (int)sizeof(c));
+		return kaillera_resume_save_slot(frame, state, stateSize, image, imageSize, &c, slot) ? 1 : 0;
+	}
+	/* The Reconectar's pick was "por timeline": the replay opens paused (at the
+	   chosen point or its start), no going live by itself - the host steers
+	   and presses Enter. */
+	int KAILLERA_DLLEXP kailleraRetryConnectTimeline(){
+		return kaillera_retryconnect_timeline() ? 1 : 0;
+	}
+	/* A player's PC (not the host) in a Reconectar replay: where the host's
+	   replay is while it plays (RC_ACTION_HOST_AT), and how old that news is
+	   in ms - or -1 (the host paused / sent its state, or it isn't playing).
+	   RetroArch plays along and fast-forwards to keep up. */
+	int KAILLERA_DLLEXP kailleraRetryConnectHostAt(int* ageMs){
+		return kaillera_retryconnect_host_at(ageMs);
+	}
+	/* Host, early in a Reconectar replay: the saved point matching the chosen
+	   replay, into buf (state + picture), and its frame - or -1 (also when
+	   its state isn't stateSize bytes, this core's). Once. */
+	int KAILLERA_DLLEXP kailleraRetryConnectTakeResumePoint(void* buf, int cap, int stateSize, int* outFrame){
+		return kaillera_retryconnect_take_resume_point(buf, cap, stateSize, outFrame);
 	}
 	void KAILLERA_DLLEXP kailleraRetryConnectSeekLocal(int frame_index){
 		kaillera_retryconnect_seek_local(frame_index);

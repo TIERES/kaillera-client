@@ -74,6 +74,13 @@ void kaillera_print_core_status(){
 bool kaillera_core_initialized = false;
 static volatile bool kaillera_step_active = false;
 
+// k_message::hold_holes - a live game (not retry-connect's replay phase, whose control
+// messages have their own retries): a missing server message is waited for instead of
+// skipped, see KMSG_GAME_HOLE_DROP_MS.
+static bool kaillera_live_game_holds_holes() {
+	return KAILLERAC.PLAYERSTAT == 2 && !kaillera_retryconnect_active();
+}
+
 void p2p_InitializeTime();
 int p2p_GetTime();
 
@@ -200,6 +207,7 @@ bool kaillera_core_initialize(int port, char * appname, char * username, char co
 	KAILLERAC.USERNAME[sizeof(KAILLERAC.USERNAME) - 1] = 0;
 
 	KAILLERAC.connection = new k_message;
+	KAILLERAC.connection->hold_holes = kaillera_live_game_holds_holes;
 	if (!KAILLERAC.connection->initialize(KAILLERAC.PORT)){
 		delete KAILLERAC.connection;
 		KAILLERAC.connection = 0;
@@ -487,6 +495,11 @@ void kaillera_ProcessGeneralInstruction(k_instruction * ki) {
 			} else {
 				// Only notify for remote players dropping
 				kaillera_player_dropped_callback(ki->user, gdpl);
+				// Reconectar: the host left before going live - the attempt
+				// is over here too (kailleraRetryConnectPoll() gets a paused
+				// RetroArch to notice, see kailleraclient.cpp).
+				if (kaillera_retryconnect_host_dropped(ki->user))
+					kaillera_end_game_callback();
 			}
 			break;
 		}
@@ -497,11 +510,18 @@ void kaillera_ProcessGeneralInstruction(k_instruction * ki) {
 			switch (subtype) {
 			case RETRYCON_SELECT:
 				{
+					// "session_id" or, from a host with the points list, "session_id\0chooser".
+					char payload[64 + 32];
+					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(payload) - 1);
+					ki->load_bytes(payload, n);
+					payload[n] = 0;
 					char session_id[64];
-					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(session_id) - 1);
-					ki->load_bytes(session_id, n);
-					session_id[n] = 0;
-					kaillera_retryconnect_select_callback(ki->user, session_id);
+					strncpy(session_id, payload, sizeof(session_id) - 1);
+					session_id[sizeof(session_id) - 1] = 0;
+					const char* chooser = payload + strlen(payload) + 1;
+					if (chooser > payload + n)
+						chooser = payload + n; // none
+					kaillera_retryconnect_select_callback(ki->user, session_id, chooser);
 					break;
 				}
 			case RETRYCON_CONTROL:
@@ -515,6 +535,55 @@ void kaillera_ProcessGeneralInstruction(k_instruction * ki) {
 			case RETRYCON_NAK:
 				kaillera_retryconnect_nak_callback(ki->user);
 				break;
+			case RETRYCON_REQUEST:
+				{
+					// "session_id\0when"
+					char payload[160];
+					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(payload) - 1);
+					ki->load_bytes(payload, n);
+					payload[n] = 0;
+					const char* when = payload + strlen(payload) + 1;
+					if (when > payload + n)
+						when = payload + n; // no date/time sent
+					// "...\0P": the requester's version lists the points for it to pick.
+					const char* flags = when + strlen(when) + 1;
+					bool choose = flags < payload + n && flags[0] == 'P';
+					kaillera_retryconnect_request_callback(ki->user, payload, when, choose);
+					break;
+				}
+			case RETRYCON_POINTS:
+				{
+					unsigned char payload[1 + 8 * 16];
+					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(payload));
+					ki->load_bytes(payload, n);
+					kaillera_retryconnect_points_callback(ki->user, payload, (int)n);
+					break;
+				}
+			case RETRYCON_CHOICE:
+				{
+					// [frame int32][timeline 1][supplier nick, NUL-terminated]
+					char payload[4 + 1 + 32];
+					unsigned int n = min((unsigned int)payload_len, (unsigned int)sizeof(payload) - 1);
+					ki->load_bytes(payload, n);
+					payload[n] = 0;
+					if (n >= 5) {
+						int frame = 0;
+						memcpy(&frame, payload, sizeof(frame));
+						kaillera_retryconnect_choice_callback(ki->user, frame, payload[4] != 0, payload + 5);
+					}
+					break;
+				}
+			case RETRYCON_TRACK:
+				{
+					int frames = 0;
+					unsigned long long hash = 0;
+					if (payload_len >= sizeof(frames) + sizeof(hash)) {
+						ki->load_bytes(&frames, sizeof(frames));
+						ki->load_bytes(&hash, sizeof(hash));
+						kaillera_retryconnect_track_callback(ki->user, frames, hash);
+					}
+					break;
+				}
 			}
 			break;
 		}
@@ -677,7 +746,8 @@ static void RetryConnectSend(unsigned char subtype, const void* payload, unsigne
 	kx.store_short(payload_len);
 	if (payload_len > 0 && payload != NULL)
 		kx.store_bytes(payload, payload_len);
-	KAILLERAC.connection->send_instruction(&kx);
+	// The last 8 messages in each packet - see k_message::send_instruction(ki, ipm).
+	KAILLERAC.connection->send_instruction(&kx, 8);
 }
 
 void kaillera_retryconnect_send_select(const char* session_id, unsigned short session_id_len) {
@@ -691,6 +761,39 @@ void kaillera_retryconnect_send_control(int action, int frame_index) {
 }
 void kaillera_retryconnect_send_nak() {
 	RetryConnectSend(RETRYCON_NAK, NULL, 0);
+}
+void kaillera_retryconnect_send_request(const char* session_id, const char* when) {
+	// "session_id\0when\0P" - an older owner reads the date/time up to the
+	// second '\0'; the "P" says this PC lists the points for its player to pick.
+	char payload[160];
+	int a = min((int)strlen(session_id), 63); // session ids are short ("<pid>-<epoch>")
+	memcpy(payload, session_id, a);
+	payload[a] = 0;
+	int b = when ? min((int)strlen(when), (int)sizeof(payload) - a - 3) : 0;
+	if (b > 0)
+		memcpy(payload + a + 1, when, b);
+	payload[a + 1 + b] = 0;
+	payload[a + 2 + b] = 'P';
+	RetryConnectSend(RETRYCON_REQUEST, payload, (unsigned short)(a + 3 + b));
+}
+void kaillera_retryconnect_send_points(const void* payload, unsigned short len) {
+	RetryConnectSend(RETRYCON_POINTS, payload, len);
+}
+void kaillera_retryconnect_send_choice(int frame, bool timeline, const char* supplier) {
+	char payload[4 + 1 + 32];
+	memcpy(payload, &frame, sizeof(frame));
+	payload[4] = timeline ? 1 : 0;
+	int b = supplier ? min((int)strlen(supplier), 31) : 0;
+	if (b > 0)
+		memcpy(payload + 5, supplier, b);
+	payload[5 + b] = 0;
+	RetryConnectSend(RETRYCON_CHOICE, payload, (unsigned short)(6 + b));
+}
+void kaillera_retryconnect_send_track(int frames, unsigned long long hash) {
+	unsigned char payload[sizeof(int) + sizeof(unsigned long long)];
+	memcpy(payload, &frames, sizeof(frames));
+	memcpy(payload + sizeof(frames), &hash, sizeof(hash));
+	RetryConnectSend(RETRYCON_TRACK, payload, sizeof(payload));
 }
 
 // Non-blocking drain of any pending instructions - RETRYCON included, same
@@ -749,7 +852,7 @@ bool kaillera_retryconnect_pump() {
 	DWORD now = p2p_GetTime();
 	if (KAILLERAC.connection && (now - s_last_resend) > KAILLERA_TIMEOUT_NETSYNC_RETR_INTERVAL) {
 		s_last_resend = now;
-		KAILLERAC.connection->resend_message(5);
+		KAILLERAC.connection->resend_message(8); // as many as RetryConnectSend() repeats
 	}
 
 	// Keepalive, same as kaillera_step()'s: that one stops running once the
@@ -929,6 +1032,7 @@ inline void kaillera_GameStartSequence(int size){
 			if (KAILLERAC.connection->receive_instruction(&ki, false, &saddr)){
 				if (ki.type== GAMRSRDY) {
 					KAILLERAC.PLAYERSTAT = 2;
+					KAILLERAC.connection->lost_in_game = false;
 					// See the "Server says: delay is..." comment above - same
 					// reasoning, suppressed only for retry-connect.
 					if (!kaillera_retryconnect_active())
@@ -1078,6 +1182,19 @@ int kaillera_modify_play_values (void * values, int size) {
 				if (KAILLERAC.frameno < KAILLERAC.dframeno) {
 					KAILLERAC.frameno++;
 					return 0;
+				}
+				if (KAILLERAC.connection && (KAILLERAC.connection->lost_in_game ||
+				    (KAILLERAC.kaillera_gv_queue.length <= 0 &&
+				     KAILLERAC.connection->head_hole_ms() > KMSG_GAME_HOLE_DROP_MS))) {
+					// Game data from the server is lost and the server can no longer resend
+					// it (see KMSG_GAME_HOLE_DROP_MS): carrying on would play the rest of the
+					// match with shifted/wrong input - a desync. Leave instead (Reconectar).
+					KAILLERAC.connection->lost_in_game = false;
+					kaillera_core_debug("Lost game data from the server");
+					kaillera_error_callback("* A conexao perdeu dados da partida e o servidor nao conseguiu reenviar: "
+						"voce saiu do jogo para nao dessincronizar. Use Reconectar para continuar.");
+					kaillera_game_drop();
+					return -1;
 				}
 				if (KAILLERAC.kaillera_gv_queue.length <= 0) {
 					if (ttx == 0) {

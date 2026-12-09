@@ -55,6 +55,10 @@ void n02_stream_configure_from_text(const char* rawEndpoint, const char* default
 // same as the room list already shows both a game name and an owner.
 void n02_stream_start_session(const char* appName, const char* gameName, int playerno, int numplayers, char playerNames[4][32], const char* ownerName);
 
+// A Reconectar's game: the replay's session id it continues (NULL: none) -
+// sent as X-Resume-Of by the next n02_stream_start_session()'s batches.
+void n02_stream_set_resume_of(const char* sessionId);
+
 // Enqueues one record, mirroring exactly what's written to the local .krec
 // file for the same event. No-op if no session is active. Never blocks.
 void n02_stream_push_frame(const void* values, int len);

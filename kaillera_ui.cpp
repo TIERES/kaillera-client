@@ -1407,11 +1407,11 @@ void kaillera_sdlgGameMode(bool toggle = false){
 	ShowWindow(kaillera_sdlg_BTN_LAGSTAT,SW_SHOW);
 	ShowWindow(kaillera_sdlg_BTN_OPTIONS,SW_SHOW);
 	ShowWindow(kaillera_sdlg_BTN_ADVERTISE,SW_SHOW);
-	// retry-connect: only the room's owner picks the replay to resume from
-	// (avoids each player accidentally choosing a different one - see the
-	// project's retry-connect design notes).
+	// retry-connect: any player picks the replay (Walter, 2026-12-03) - one
+	// who isn't the room's owner asks the owner's PC, which starts it and
+	// keeps the controls (kaillera_retryconnect_request()).
 	ShowWindow(kaillera_sdlg_BTN_RETRYCONNECT, SW_SHOW);
-	EnableWindow(kaillera_sdlg_BTN_RETRYCONNECT, hosting);
+	EnableWindow(kaillera_sdlg_BTN_RETRYCONNECT, TRUE);
 	ShowWindow(kaillera_sdlg_BTN_GCHAT,SW_SHOW);
 	ShowWindow(kaillera_sdlg_MINGUIUPDATE,SW_SHOW);
 	ShowWindow(kaillera_sdlg_TXT_MSG,SW_SHOW);
@@ -2287,6 +2287,7 @@ void kaillera_user_game_create_callback(){
 	ExecuteOptions();
 }
 void kaillera_user_game_closed_callback(){
+	kaillera_retryconnect_room_left(NULL); // a Reconectar being picked ends with the room
 	inGame = false;
 	SwitchJoinMessageContext(false);
 	hosting = false;
@@ -2365,6 +2366,7 @@ void kaillera_player_joined_callback(char * username, int ping, unsigned short u
 }
 void kaillera_player_left_callback(char * user, unsigned short id){
 	kaillera_ui_gdebug_color(KAILLERA_COLOR_DARK_BLUE, "* Parts: %s", user);
+	kaillera_retryconnect_room_left(user); // the point's list closes on every PC
 	kaillera_sdlg_LV_GULIST.DeleteRow (kaillera_sdlg_LV_GULIST.Find(id));
 	LoginCheckRemove(id);
 	n02_mcchoices_remove(&g_room_mc, user);
@@ -2374,6 +2376,7 @@ void kaillera_player_left_callback(char * user, unsigned short id){
 	BroadcastAccounts();
 }
 void kaillera_user_kicked_callback(){
+	kaillera_retryconnect_room_left(NULL);
 	inGame = false;
 	SwitchJoinMessageContext(false);
 	hosting = false;
@@ -3147,7 +3150,8 @@ static void RetryConnect_TrySelectHighlighted(HWND hDlg) {
 	if (row < 0 || row >= g_retryconnect_filtered_count)
 		return;
 	N02ReplayEntry* e = &g_retryconnect_entries[g_retryconnect_filtered[row]];
-	if (kaillera_retryconnect_host_select(e->session_id, e->when))
+	// The room's owner starts it here; anyone else asks the owner's PC to.
+	if (kaillera_retryconnect_request(e->session_id, e->when))
 		EndDialog(hDlg, 1);
 	// On failure, kaillera_retryconnect_host_select() already raised an
 	// error via kaillera_error_callback - leave the dialog open so the host
@@ -3190,6 +3194,484 @@ static INT_PTR CALLBACK RetryConnectSelectDlgProc(HWND hDlg, UINT uMsg, WPARAM w
 
 static void RetryConnect_ShowSelectDialog(HWND owner) {
 	DialogBox(hx, (LPCTSTR)RETRYCONNECT_SELECT_DLG, owner, (DLGPROC)RetryConnectSelectDlgProc);
+}
+
+//===========================================================================================
+// Reconectar - the choice of the point (Walter, 2026-12-08; see
+// kcore/kaillera_retryconnect.h). Whoever picked the replay gets the match's
+// saved points - this PC's with a thumbnail (a click opens it at 640x480),
+// the other PCs' as text, as their lists come in - and the replay's start;
+// "Reconectar por timeline" opens it paused there for the host to steer.
+#define WM_N02_RC_POINTS         (WM_APP + 84) // to kaillera_sdlg: open the list
+#define WM_N02_RC_POINTS_CHANGED (WM_APP + 85) // to the list: another PC's points came
+#define WM_N02_RC_POINTS_CLOSE   (WM_APP + 86) // to the list: picked/cancelled elsewhere
+#define RCP_THUMB_W 96
+#define RCP_THUMB_H 72
+#define RCP_PREVIEW_W 640
+#define RCP_PREVIEW_H 480
+#define RCP_ROWS_MAX (RC_POINTS_MAX * 9 + 1)
+
+static volatile HWND g_rcp_dlg = NULL;
+static nLVw g_rcp_list;
+static HIMAGELIST g_rcp_images = NULL;
+static RcPointRow g_rcp_rows[RCP_ROWS_MAX];
+static int g_rcp_row_count = 0;
+static int g_rcp_pick_frame = -1;
+static bool g_rcp_pick_timeline = false;
+static HWND g_rcp_preview = NULL;
+
+// This PC's points' pictures, decoded once per dialog.
+struct RcpImage {
+	int frame;
+	unsigned char* bgra; // top-down, 32-bit
+	int width, height;
+};
+static RcpImage g_rcp_pics[RC_POINTS_MAX];
+static int g_rcp_pic_count = 0;
+
+static const RcpImage* RcpPicture(int frame) {
+	for (int i = 0; i < g_rcp_pic_count; i++)
+		if (g_rcp_pics[i].frame == frame)
+			return g_rcp_pics[i].bgra ? &g_rcp_pics[i] : NULL;
+	if (g_rcp_pic_count == RC_POINTS_MAX)
+		return NULL;
+	RcpImage* p = &g_rcp_pics[g_rcp_pic_count++];
+	p->frame = frame;
+	p->bgra = NULL;
+	if (!kaillera_retryconnect_point_image(frame, &p->bgra, &p->width, &p->height))
+		p->bgra = NULL;
+	return p->bgra ? p : NULL;
+}
+
+static void RcpFreePictures() {
+	for (int i = 0; i < g_rcp_pic_count; i++)
+		free(g_rcp_pics[i].bgra);
+	g_rcp_pic_count = 0;
+}
+
+static void RcpDibInfo(BITMAPINFO* bi, int width, int height) {
+	memset(bi, 0, sizeof(*bi));
+	bi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+	bi->bmiHeader.biWidth = width;
+	bi->bmiHeader.biHeight = -height; // top-down
+	bi->bmiHeader.biPlanes = 1;
+	bi->bmiHeader.biBitCount = 32;
+	bi->bmiHeader.biCompression = BI_RGB;
+}
+
+// A thumbnail: the picture scaled down, or a gray box with `text`.
+static HBITMAP RcpThumb(const RcpImage* pic, const char* text) {
+	BITMAPINFO bi;
+	RcpDibInfo(&bi, RCP_THUMB_W, RCP_THUMB_H);
+	HDC screen = GetDC(NULL);
+	void* bits = NULL;
+	HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+	HDC dc = CreateCompatibleDC(screen);
+	ReleaseDC(NULL, screen);
+	if (bmp == NULL || dc == NULL) {
+		if (dc) DeleteDC(dc);
+		if (bmp) DeleteObject(bmp);
+		return NULL;
+	}
+	HGDIOBJ old = SelectObject(dc, bmp);
+	RECT r = { 0, 0, RCP_THUMB_W, RCP_THUMB_H };
+	if (pic != NULL) {
+		BITMAPINFO src;
+		RcpDibInfo(&src, pic->width, pic->height);
+		SetStretchBltMode(dc, HALFTONE);
+		SetBrushOrgEx(dc, 0, 0, NULL);
+		StretchDIBits(dc, 0, 0, RCP_THUMB_W, RCP_THUMB_H, 0, 0, pic->width, pic->height,
+			pic->bgra, &src, DIB_RGB_COLORS, SRCCOPY);
+	} else {
+		HBRUSH gray = CreateSolidBrush(RGB(64, 64, 64));
+		FillRect(dc, &r, gray);
+		DeleteObject(gray);
+		SetBkMode(dc, TRANSPARENT);
+		SetTextColor(dc, RGB(220, 220, 220));
+		HGDIOBJ oldFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+		DrawTextA(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX);
+		SelectObject(dc, oldFont);
+	}
+	SelectObject(dc, old);
+	DeleteDC(dc);
+	return bmp;
+}
+
+// The picture at 640x480 (a PlayStation screen's 4:3 - whatever the game's
+// own resolution), until a click, Esc or the close box.
+static LRESULT CALLBACK RcpPreviewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+	switch (msg) {
+	case WM_PAINT:
+		{
+			PAINTSTRUCT ps;
+			HDC dc = BeginPaint(hwnd, &ps);
+			const RcpImage* pic = (const RcpImage*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+			RECT rc;
+			GetClientRect(hwnd, &rc);
+			if (pic != NULL && pic->bgra != NULL) {
+				BITMAPINFO src;
+				RcpDibInfo(&src, pic->width, pic->height);
+				SetStretchBltMode(dc, HALFTONE);
+				SetBrushOrgEx(dc, 0, 0, NULL);
+				StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, pic->width, pic->height,
+					pic->bgra, &src, DIB_RGB_COLORS, SRCCOPY);
+			} else {
+				FillRect(dc, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
+			}
+			EndPaint(hwnd, &ps);
+		}
+		return 0;
+	case WM_LBUTTONUP:
+	case WM_RBUTTONUP:
+		DestroyWindow(hwnd);
+		return 0;
+	case WM_KEYDOWN:
+		if (wParam == VK_ESCAPE || wParam == VK_RETURN || wParam == VK_SPACE)
+			DestroyWindow(hwnd);
+		return 0;
+	case WM_DESTROY:
+		if (g_rcp_preview == hwnd)
+			g_rcp_preview = NULL;
+		return 0;
+	}
+	return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void RcpShowPreview(HWND owner, const RcPointRow* row) {
+	const RcpImage* pic = row->local ? RcpPicture(row->frame) : NULL;
+	if (pic == NULL) {
+		MessageBox(owner, row->frame > 0
+			? "A imagem deste ponto so existe no PC que o salvou - aqui chegou so o momento do jogo."
+			: "O inicio do replay nao tem imagem.", "Reconectar", MB_OK | MB_ICONINFORMATION);
+		return;
+	}
+	static bool registered = false;
+	if (!registered) {
+		WNDCLASSW wc;
+		memset(&wc, 0, sizeof(wc));
+		wc.lpfnWndProc = RcpPreviewProc;
+		wc.hInstance = hx;
+		wc.hCursor = LoadCursor(NULL, IDC_HAND);
+		wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+		wc.lpszClassName = L"N02RcpPreview";
+		registered = RegisterClassW(&wc) != 0;
+	}
+	if (g_rcp_preview != NULL)
+		DestroyWindow(g_rcp_preview);
+	wchar_t clock[80], score[48], title[200];
+	kaillera_retryconnect_clock_label(&row->clock, clock, 80);
+	kaillera_retryconnect_score_label(&row->clock, score, 48);
+	int at = row->frame / 60;
+	_snwprintf(title, 200, L"Ponto salvo - %s%s%s%s%d:%02d do replay (imagem %dx%d)", clock, clock[0] ? L" " : L"",
+		score, score[0] ? L" - " : (clock[0] ? L"- " : L""), at / 60, at % 60, pic->width, pic->height);
+	title[199] = 0;
+	DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+	RECT r = { 0, 0, RCP_PREVIEW_W, RCP_PREVIEW_H };
+	AdjustWindowRectEx(&r, style, FALSE, WS_EX_DLGMODALFRAME);
+	RECT o;
+	GetWindowRect(owner, &o);
+	int w = r.right - r.left, h = r.bottom - r.top;
+	int x = (o.left + o.right - w) / 2, y = (o.top + o.bottom - h) / 2;
+	if (x < 0) x = 0;
+	if (y < 0) y = 0;
+	g_rcp_preview = CreateWindowExW(WS_EX_DLGMODALFRAME, L"N02RcpPreview", title, style,
+		x, y, w, h, owner, NULL, hx, NULL);
+	if (g_rcp_preview == NULL)
+		return;
+	SetWindowLongPtrW(g_rcp_preview, GWLP_USERDATA, (LONG_PTR)pic);
+	ShowWindow(g_rcp_preview, SW_SHOW);
+	SetForegroundWindow(g_rcp_preview);
+	SetFocus(g_rcp_preview);
+}
+
+static void RcpSetItemTextW(HWND list, int item, int sub, const wchar_t* text) {
+	LVITEMW it;
+	memset(&it, 0, sizeof(it));
+	it.iSubItem = sub;
+	it.pszText = (LPWSTR)text;
+	SendMessageW(list, LVM_SETITEMTEXTW, item, (LPARAM)&it);
+}
+
+static int RcpSelectedRow() {
+	int sel = g_rcp_list.SelectedRow();
+	if (sel < 0 || sel >= g_rcp_list.RowsCount())
+		return -1;
+	int row = (int)g_rcp_list.RowNo(sel);
+	return row >= 0 && row < g_rcp_row_count ? row : -1;
+}
+
+// (Re)builds the list - this PC's points first decoded for their thumbnails.
+static void RcpRefresh(HWND hDlg) {
+	int keep_frame = -1;
+	int sel = RcpSelectedRow();
+	if (sel >= 0)
+		keep_frame = g_rcp_rows[sel].frame;
+
+	char status[300];
+	g_rcp_row_count = kaillera_retryconnect_point_rows(g_rcp_rows, RCP_ROWS_MAX, status, sizeof(status));
+
+	// The players whose list hasn't come yet.
+	char me[32];
+	kaillera_get_username(me, sizeof(me));
+	me[sizeof(me) - 1] = 0;
+	char waiting[200] = "";
+	for (int i = 0; i < kaillera_sdlg_LV_GULIST.RowsCount(); i++) {
+		char name[32];
+		kaillera_sdlg_LV_GULIST.CheckRow(name, sizeof(name) - 1, 0, i);
+		name[sizeof(name) - 1] = 0;
+		if (name[0] == 0 || strcmp(name, me) == 0 || kaillera_retryconnect_list_from(name))
+			continue;
+		if (waiting[0]) strncat(waiting, ", ", sizeof(waiting) - strlen(waiting) - 1);
+		strncat(waiting, name, sizeof(waiting) - strlen(waiting) - 1);
+	}
+	if (waiting[0]) {
+		strncat(status, " - aguardando a lista de: ", sizeof(status) - strlen(status) - 1);
+		strncat(status, waiting, sizeof(status) - strlen(status) - 1);
+	}
+	SetDlgItemText(hDlg, IDC_RCP_STATUS, status);
+
+	ImageList_RemoveAll(g_rcp_images);
+	HBITMAP b = RcpThumb(NULL, "sem imagem (outro PC)");
+	ImageList_Add(g_rcp_images, b, NULL); // 0
+	DeleteObject(b);
+	b = RcpThumb(NULL, "inicio do replay");
+	ImageList_Add(g_rcp_images, b, NULL); // 1
+	DeleteObject(b);
+
+	HWND list = g_rcp_list.handle;
+	SendMessage(list, WM_SETREDRAW, FALSE, 0);
+	g_rcp_list.DeleteAllRows();
+	int select_row = 0;
+	for (int i = 0; i < g_rcp_row_count; i++) {
+		RcPointRow* r = &g_rcp_rows[i];
+		int image = r->frame > 0 ? 0 : 1;
+		if (r->local) {
+			const RcpImage* pic = RcpPicture(r->frame);
+			if (pic != NULL) {
+				b = RcpThumb(pic, NULL);
+				if (b != NULL) {
+					int at = ImageList_Add(g_rcp_images, b, NULL);
+					if (at >= 0)
+						image = at;
+					DeleteObject(b);
+				}
+			}
+		}
+		wchar_t clock[80], score[48], when[24], where[110];
+		if (r->frame > 0) {
+			kaillera_retryconnect_clock_label(&r->clock, clock, 80);
+			if (!clock[0])
+				_snwprintf(clock, 80, L"(momento do jogo desconhecido)");
+			kaillera_retryconnect_score_label(&r->clock, score, 48);
+			int at = r->frame / 60;
+			_snwprintf(when, 24, L"%d:%02d", at / 60, at % 60);
+			_snwprintf(where, 110, L"%S", r->where);
+		} else {
+			_snwprintf(clock, 80, L"Inicio da partida (so pela timeline)");
+			score[0] = 0;
+			_snwprintf(when, 24, L"0:00");
+			where[0] = 0;
+		}
+		clock[79] = score[47] = when[23] = where[109] = 0;
+		LVITEMW it;
+		memset(&it, 0, sizeof(it));
+		it.mask = LVIF_TEXT | LVIF_PARAM | LVIF_IMAGE;
+		it.iItem = i;
+		it.pszText = clock;
+		it.iImage = image;
+		it.lParam = i;
+		int item = (int)SendMessageW(list, LVM_INSERTITEMW, 0, (LPARAM)&it);
+		if (item < 0)
+			continue;
+		RcpSetItemTextW(list, item, 1, score);
+		RcpSetItemTextW(list, item, 2, when);
+		RcpSetItemTextW(list, item, 3, where);
+		if (r->frame == keep_frame)
+			select_row = item;
+	}
+	SendMessage(list, WM_SETREDRAW, TRUE, 0);
+	InvalidateRect(list, NULL, TRUE);
+	if (g_rcp_list.RowsCount() > 0)
+		ListView_SetItemState(list, select_row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+}
+
+// A message box the list opened (its owner): closed as if by Esc.
+static BOOL CALLBACK RcpCloseOwnedBox(HWND wnd, LPARAM owner) {
+	char cls[16];
+	if (GetWindow(wnd, GW_OWNER) == (HWND)owner && GetClassNameA(wnd, cls, sizeof(cls)) && strcmp(cls, "#32770") == 0)
+		PostMessage(wnd, WM_COMMAND, IDCANCEL, 0);
+	return TRUE;
+}
+
+// The replay's start only goes by the timeline.
+static void RcpSelectionChanged(HWND hDlg) {
+	int row = RcpSelectedRow();
+	if (row >= 0 && g_rcp_rows[row].frame == 0)
+		CheckDlgButton(hDlg, CHK_RCP_TIMELINE, BST_CHECKED);
+	EnableWindow(GetDlgItem(hDlg, BTN_RCP_VIEW), row >= 0 && g_rcp_rows[row].local);
+}
+
+static void RcpPick(HWND hDlg) {
+	int row = RcpSelectedRow();
+	if (row < 0) {
+		MessageBox(hDlg, "Selecione um ponto na lista.", "Reconectar", MB_OK | MB_ICONEXCLAMATION);
+		return;
+	}
+	g_rcp_pick_frame = g_rcp_rows[row].frame;
+	g_rcp_pick_timeline = g_rcp_pick_frame == 0 || IsDlgButtonChecked(hDlg, CHK_RCP_TIMELINE) == BST_CHECKED;
+	EndDialog(hDlg, 1);
+}
+
+static INT_PTR CALLBACK RetryConnectPointsDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+	switch (uMsg) {
+	case WM_INITDIALOG:
+		{
+			g_rcp_dlg = hDlg;
+			g_rcp_pic_count = 0;
+			g_rcp_row_count = 0;
+			g_rcp_list.initialize();
+			g_rcp_list.handle = GetDlgItem(hDlg, LV_RCPOINTS);
+			// "Salvo em" holds "PC de <nick>, PC de <nick>" - no horizontal scroll bar.
+			g_rcp_list.AddColumn("Momento do jogo", 285);
+			g_rcp_list.AddColumn("Placar", 105);
+			g_rcp_list.AddColumn("Replay", 55);
+			g_rcp_list.AddColumn("Salvo em", 200);
+			g_rcp_list.FullRowSelect();
+			g_rcp_images = ImageList_Create(RCP_THUMB_W, RCP_THUMB_H, ILC_COLOR24, 4, 4);
+			ListView_SetImageList(g_rcp_list.handle, g_rcp_images, LVSIL_SMALL);
+			RcpRefresh(hDlg);
+			RcpSelectionChanged(hDlg);
+			SetForegroundWindow(hDlg);
+			return (INT_PTR)TRUE;
+		}
+	case WM_N02_RC_POINTS_CHANGED:
+		RcpRefresh(hDlg);
+		RcpSelectionChanged(hDlg);
+		return (INT_PTR)TRUE;
+	case WM_N02_RC_POINTS_CLOSE:
+		// Picked/cancelled elsewhere, or a player left the room: the picture
+		// and any message box over the list go too - EndDialog() alone waits
+		// for a message box to be closed by hand.
+		if (g_rcp_preview != NULL)
+			DestroyWindow(g_rcp_preview);
+		EnumThreadWindows(GetCurrentThreadId(), RcpCloseOwnedBox, (LPARAM)hDlg);
+		EndDialog(hDlg, 0);
+		return (INT_PTR)TRUE;
+	case WM_NOTIFY:
+		{
+			LPNMHDR nm = (LPNMHDR)lParam;
+			if (nm->hwndFrom != g_rcp_list.handle)
+				break;
+			if (nm->code == NM_CUSTOMDRAW) {
+				// The selected row's thumbnail drawn again over the list's
+				// blue tint, so the picture can be checked as it is.
+				LPNMLVCUSTOMDRAW cd = (LPNMLVCUSTOMDRAW)lParam;
+				LRESULT res = CDRF_DODEFAULT;
+				if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+					res = CDRF_NOTIFYITEMDRAW;
+				} else if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+					res = CDRF_NOTIFYPOSTPAINT;
+				} else if (cd->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT) {
+					int item = (int)cd->nmcd.dwItemSpec;
+					if (ListView_GetItemState(nm->hwndFrom, item, LVIS_SELECTED)) {
+						LVITEMW it;
+						memset(&it, 0, sizeof(it));
+						it.mask = LVIF_IMAGE;
+						it.iItem = item;
+						RECT rc;
+						if (SendMessageW(nm->hwndFrom, LVM_GETITEMW, 0, (LPARAM)&it)
+								&& ListView_GetItemRect(nm->hwndFrom, item, &rc, LVIR_ICON) && g_rcp_images != NULL)
+							ImageList_Draw(g_rcp_images, it.iImage, cd->nmcd.hdc, rc.left, rc.top, ILD_NORMAL);
+					}
+				}
+				SetWindowLongPtr(hDlg, DWLP_MSGRESULT, res);
+				return (INT_PTR)TRUE;
+			}
+			if (nm->code == LVN_ITEMCHANGED) {
+				RcpSelectionChanged(hDlg);
+			} else if (nm->code == NM_CLICK || nm->code == NM_DBLCLK) {
+				LPNMITEMACTIVATE act = (LPNMITEMACTIVATE)lParam;
+				LVHITTESTINFO hit;
+				memset(&hit, 0, sizeof(hit));
+				hit.pt = act->ptAction;
+				int item = ListView_SubItemHitTest(g_rcp_list.handle, &hit);
+				if (item < 0)
+					break;
+				int row = (int)g_rcp_list.RowNo(item);
+				if (row < 0 || row >= g_rcp_row_count)
+					break;
+				if (hit.iSubItem == 0 && (hit.flags & LVHT_ONITEMICON))
+					RcpShowPreview(hDlg, &g_rcp_rows[row]); // the thumbnail
+				else if (nm->code == NM_DBLCLK)
+					RcpPick(hDlg);
+			}
+		}
+		break;
+	case WM_COMMAND:
+		switch (LOWORD(wParam)) {
+		case BTN_RCP_VIEW:
+			{
+				int row = RcpSelectedRow();
+				if (row >= 0)
+					RcpShowPreview(hDlg, &g_rcp_rows[row]);
+			}
+			return (INT_PTR)TRUE;
+		case IDOK:
+			RcpPick(hDlg);
+			return (INT_PTR)TRUE;
+		case IDCANCEL:
+			EndDialog(hDlg, 0);
+			return (INT_PTR)TRUE;
+		}
+		break;
+	case WM_DESTROY:
+		if (g_rcp_preview != NULL)
+			DestroyWindow(g_rcp_preview);
+		g_rcp_dlg = NULL;
+		if (g_rcp_images != NULL) {
+			ImageList_Destroy(g_rcp_images); // LVS_SHAREIMAGELISTS: the list leaves it
+			g_rcp_images = NULL;
+		}
+		RcpFreePictures();
+		break;
+	}
+	return (INT_PTR)FALSE;
+}
+
+// WM_N02_RC_POINTS (UI thread): the list while this PC picks. Closed from
+// elsewhere (the pick made, a new replay), it opens again for a new pick.
+static void RetryConnect_ShowPointsDialog() {
+	for (int tries = 0; tries < 4; tries++) {
+		int serial = kaillera_retryconnect_choosing_here();
+		if (serial == 0 || g_rcp_dlg != NULL)
+			return;
+		g_rcp_pick_frame = -1;
+		INT_PTR r = DialogBox(hx, (LPCTSTR)RETRYCONNECT_POINTS_DLG, kaillera_sdlg, (DLGPROC)RetryConnectPointsDlgProc);
+		if (r == 1 && g_rcp_pick_frame >= 0) {
+			kaillera_retryconnect_choose(serial, g_rcp_pick_frame, g_rcp_pick_timeline);
+			return;
+		}
+		if (kaillera_retryconnect_choosing_here() == serial) {
+			kaillera_retryconnect_choose_cancel(serial); // Cancelar / the close box
+			return;
+		}
+	}
+}
+
+void kaillera_ui_rc_points_open() {
+	PostMessage(kaillera_sdlg, WM_N02_RC_POINTS, 0, 0);
+}
+
+void kaillera_ui_rc_points_changed() {
+	HWND d = g_rcp_dlg;
+	if (d != NULL)
+		PostMessage(d, WM_N02_RC_POINTS_CHANGED, 0, 0);
+}
+
+void kaillera_ui_rc_points_close() {
+	HWND d = g_rcp_dlg;
+	if (d != NULL)
+		PostMessage(d, WM_N02_RC_POINTS_CLOSE, 0, 0);
 }
 //===========================================================================================
 
@@ -3467,6 +3949,9 @@ LRESULT CALLBACK KailleraServerDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 	case WM_N02_ISOWARN:
 		IsoWarnAnswered(wParam != 0);
 		return 0;
+	case WM_N02_RC_POINTS:
+		RetryConnect_ShowPointsDialog();
+		return 0;
 	case WM_TIMER:
 		{
 			LoginChecksTick();
@@ -3492,6 +3977,7 @@ LRESULT CALLBACK KailleraServerDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 	case WM_CLOSE:
 		SaveJoinMessageSetting();
 		SaveKailleraDialogLayout(hDlg);
+		kaillera_retryconnect_room_left(NULL);
 
 		KillTimer(hDlg, kaillera_sdlg_sipd_timer);
 		
@@ -3574,6 +4060,7 @@ LRESULT CALLBACK KailleraServerDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 				}
 			case BTN_LEAVE:
 				SaveJoinMessageSetting();
+				kaillera_retryconnect_room_left(NULL);
 				kaillera_leave_game();
 				kaillera_sdlgNormalMode();
 				kaillera_30fps_mode = 0;
@@ -3584,7 +4071,21 @@ LRESULT CALLBACK KailleraServerDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, L
 				kaillera_game_drop();
 				break;
 			case BTN_START:
-				StartPressed(false);
+				{
+					// A player is picking the Reconectar's point: the game starts by
+					// itself on the pick - a Start now would be a new match.
+					char who[32];
+					if (kaillera_retryconnect_pick_waiting(who, sizeof(who))) {
+						char msg[300];
+						_snprintf(msg, sizeof(msg), "%s esta escolhendo o ponto do Reconectar - a partida comeca sozinha "
+							"quando o ponto for escolhido.\n\nComecar uma partida nova mesmo assim? (o Reconectar e cancelado)", who);
+						msg[sizeof(msg) - 1] = 0;
+						if (MessageBox(hDlg, msg, "Reconectar", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+							break;
+						kaillera_retryconnect_abort_pick();
+					}
+					StartPressed(false);
+				}
 				break;
 			case BTN_RETRYCONNECT:
 				RetryConnect_ShowSelectDialog(hDlg);
