@@ -14,6 +14,7 @@ param(
 )
 . "$PSScriptRoot\Comum.ps1"
 if ($Ref -notmatch '^[A-Za-z0-9._/-]+$') { throw "ref invalida: $Ref" }
+$Copiar = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $Copiar))   # antes do Push-Location
 
 Wait-SemTransmissao
 Write-Etapa "kailleraclient.dll $Ref em $Pasta"
