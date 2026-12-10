@@ -9,6 +9,11 @@ Depois rode o stream_test.exe (outro terminal). Falhas, pela ordem do POST:
   - repassa e fecha sem responder (o servidor gravou, a resposta se perdeu);
   - repassa e só responde depois de 6,5 s (o DLL desiste antes e reenvia);
   - fecha logo depois dos cabeçalhos (o corpo nem chega).
+
+Com --queda INICIO:DURACAO (segundos, contados do 1o POST do ingest), o
+servidor "trava" nesse intervalo: recebe cada POST e não responde nada até o
+DLL desistir - o que o WE Camp fez em 2026-12-09 por ~8 min no meio de uma
+partida. Com --sem-falhas, só a queda (sem as 4 falhas a cada 12 POSTs).
 """
 import argparse
 import re
@@ -29,6 +34,9 @@ def dll_api_key():
 
 FAULTS = {3: "502", 5: "sem-resposta", 8: "resposta-atrasada", 11: "fecha-antes-do-corpo"}
 stats = {"total": 0}
+queda = None          # (inicio, fim) em segundos desde o 1o POST
+primeiro_post = None
+sem_falhas = False
 stats_lock = threading.Lock()
 
 
@@ -38,6 +46,12 @@ def count(key):
 
 
 def fault_for(n):
+    if queda is not None:
+        t = time.time() - primeiro_post
+        if queda[0] <= t < queda[1]:
+            return "queda"
+    if sem_falhas:
+        return None
     # A cada 12 POSTs, os 4 tipos de falha, nunca dois seguidos.
     return FAULTS.get(n % 12)
 
@@ -65,9 +79,18 @@ class Proxy(socketserver.BaseRequestHandler):
             return
         head, body, length = got
         is_ingest = head.startswith(b"POST /spectate/ingest")
+        global primeiro_post
         with stats_lock:
             n = stats["total"] = stats["total"] + 1 if is_ingest else stats["total"]
+            if is_ingest and primeiro_post is None:
+                primeiro_post = time.time()
         fault = fault_for(n) if is_ingest else None
+        if fault == "queda":
+            # Recebe tudo e fica mudo: o DLL desiste em 5 s e tenta de novo.
+            count(fault)
+            time.sleep(8)
+            sock.close()
+            return
         if fault == "fecha-antes-do-corpo":
             count(fault)
             sock.close()
@@ -117,7 +140,14 @@ def main():
     ap.add_argument("expected", help="o esperado.bin que o stream_test.exe grava")
     ap.add_argument("--port", type=int, default=5070)
     ap.add_argument("--timeout", type=int, default=180)
+    ap.add_argument("--queda", help="INICIO:DURACAO em segundos desde o 1o POST - o servidor nao responde nesse intervalo")
+    ap.add_argument("--sem-falhas", action="store_true", help="sem as 4 falhas a cada 12 POSTs")
     args = ap.parse_args()
+    global queda, sem_falhas
+    sem_falhas = args.sem_falhas
+    if args.queda:
+        inicio, duracao = (float(x) for x in args.queda.split(":"))
+        queda = (inicio, inicio + duracao)
 
     sys.path.insert(0, args.wgcamp)
     from app import create_app
