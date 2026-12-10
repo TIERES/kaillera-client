@@ -29,8 +29,15 @@ Wire contract (for the receiving web endpoint):
 // enabling "Stream live" works with zero configuration. The API key here is
 // only a mild abuse deterrent, not a real secret: it ships inside a DLL
 // handed out to every player, so anyone can extract it from the binary.
+#ifdef N02_STREAM_LOCAL_TEST
+// Test builds only (tools/watch_folga_test): everything against a fake
+// server on this PC.
+#define N02_STREAM_DEFAULT_HOST "127.0.0.1"
+#define N02_STREAM_DEFAULT_PORT 5071
+#else
 #define N02_STREAM_DEFAULT_HOST "we2002.wgs.dev.br"
 #define N02_STREAM_DEFAULT_PORT 8080
+#endif
 #define N02_STREAM_DEFAULT_PATH "/spectate/ingest"
 #define N02_STREAM_DEFAULT_API_KEY "25dc982372ced3c0f18a53e18d9224a8ebbec36974e9f6520ea8fb3e88b0aa22"
 

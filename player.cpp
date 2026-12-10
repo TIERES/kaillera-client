@@ -247,6 +247,119 @@ static bool WatchEnsureBuffered(int need) {
 	return true;
 }
 
+static int WatchRecordLengthAt(const char* p, int avail); // below, by WatchCompleteRecordLength()
+
+#ifdef WECAMP_BROADCASTER
+// "Folga" (cushion) of the WE Camp broadcaster. It plays the live game at
+// real time some seconds behind the host. When the host's game lags (a
+// player's bad connection), the broadcaster catches up with the live edge and
+// from then on plays each ~300 ms stream batch as soon as it arrives: on
+// YouTube a frozen picture + silence every few hundred ms, which went on even
+// after the players' connection was fine again (2026-12-09, KuriingAO x
+// JohBorba: ~2 min of stalls in 16 min). Instead, when the buffer runs dry,
+// wait - one longer pause - until WECAMP_WATCH_BUFFER_S seconds of input
+// (default 5, 0 = off) are buffered, then go on with that cushion, which
+// absorbs the host's short lags from then on. 5 s, not 10: while the host is
+// still lagging (60% speed) each pause lasts ~cushion/speed - 7-9 s against
+// 15-17 s - and after the lag both left 0 stalls (tools/watch_folga_test).
+// Each pause goes to logs\folga.log (the broadcaster's working folder).
+#include <stdarg.h>
+#define WATCH_CUSHION_DEFAULT_S 5
+#define WATCH_CUSHION_MAX_S 120
+static int   g_watch_cushion_frames = -1; // -1: WECAMP_WATCH_BUFFER_S not read yet
+static int   g_watch_cushion_pauses = 0;
+static DWORD g_watch_cushion_ms = 0;
+static char  g_watch_cushion_session[64] = {};
+
+static void WatchCushionLog(const char* fmt, ...) {
+	FILE* f = fopen("logs\\folga.log", "a");
+	if (f == NULL)
+		return;
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	fprintf(f, "%04u-%02u-%02u %02u:%02u:%02u.%03u %s: ", st.wYear, st.wMonth, st.wDay,
+		st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, g_watch_cushion_session);
+	va_list args;
+	va_start(args, fmt);
+	vfprintf(f, fmt, args);
+	va_end(args);
+	fputs("\n", f);
+	fclose(f);
+}
+
+static int WatchCushionFrames() {
+	if (g_watch_cushion_frames < 0) {
+		char v[16];
+		int s = WATCH_CUSHION_DEFAULT_S;
+		if (GetEnvironmentVariableA("WECAMP_WATCH_BUFFER_S", v, sizeof(v)) > 0)
+			s = atoi(v);
+		if (s < 0) s = 0;
+		if (s > WATCH_CUSHION_MAX_S) s = WATCH_CUSHION_MAX_S;
+		g_watch_cushion_frames = s * 60;
+	}
+	return g_watch_cushion_frames;
+}
+
+// Whole input (0x12) records buffered ahead of ptr, counted up to `cap`.
+static int WatchFramesAhead(int cap) {
+	const char* p = PlayBackBuffer.ptr;
+	int frames = 0;
+	if (p == NULL)
+		return 0;
+	while (frames < cap) {
+		int n = WatchRecordLengthAt(p, (int)(PlayBackBuffer.end - p));
+		if (n <= 0)
+			break;
+		if ((unsigned char)*p == 0x12)
+			frames++;
+		p += n;
+	}
+	return frames;
+}
+
+// At a record boundary, before player_MPV() reads the next record: at the
+// live edge (no whole input frame left, not even in the watch thread's
+// buffer), wait for the cushion. Ends early only when the stream is over (the
+// rest then plays out as usual).
+static void WatchCushionWait() {
+	int want = WatchCushionFrames();
+	if (want <= 0 || WatchFramesAhead(1) > 0)
+		return;
+	// PlayBackBuffer is only refilled when it runs dry, so an empty one says
+	// nothing about the live edge: first take what the watch thread already
+	// has. Waiting for a full cushion here instead paused the playback every
+	// time the cushion had shrunk a little (the host plays at ~59.x fps, the
+	// broadcaster at 60), even with seconds of input still buffered.
+	{
+		static char chunk[64 * 1024]; // static: player_MPV() recurses over chat records
+		int n;
+		while (WatchFramesAhead(1) == 0 && (n = n02_watch_pull(chunk, sizeof(chunk), false)) > 0)
+			PlayBackBuffer_Append(chunk, n);
+	}
+	if (WatchFramesAhead(1) > 0)
+		return;
+
+	DWORD t0 = GetTickCount();
+	int have = 0;
+	bool ended = false;
+	while ((have = WatchFramesAhead(want)) < want) {
+		if (!PlayBackBuffer_WatchRefill()) {
+			ended = true;
+			break;
+		}
+	}
+	DWORD ms = GetTickCount() - t0;
+	// Right after the start or a jump the buffer is empty but the stream is
+	// behind live, so the cushion is there at once - not a pause.
+	if (ms < 100 || ended)
+		return;
+	g_watch_cushion_pauses++;
+	g_watch_cushion_ms += ms;
+	WatchCushionLog("sem comandos no quadro %d: pausa de %.1f s ate ter %d s de folga (pausa %d, total %.1f s)",
+		g_watch_frames_consumed, ms / 1000.0, want / 60, g_watch_cushion_pauses, g_watch_cushion_ms / 1000.0);
+}
+#endif
+
 void player_request_watch(const char* sessionId, const char* roomName) {
 	strncpy(g_pending_watch_session, (sessionId != NULL) ? sessionId : "", sizeof(g_pending_watch_session) - 1);
 	g_pending_watch_session[sizeof(g_pending_watch_session) - 1] = 0;
@@ -384,6 +497,14 @@ bool player_watch_begin(const char* sessionId, const char* roomName) {
 
 	WatchSnapshotReset();
 	WatchSnapshotRecord(); // frame-0 baseline, so rewinding works even before the first refill
+
+#ifdef WECAMP_BROADCASTER
+	strncpy(g_watch_cushion_session, sessionId, sizeof(g_watch_cushion_session) - 1);
+	g_watch_cushion_session[sizeof(g_watch_cushion_session) - 1] = 0;
+	g_watch_cushion_pauses = 0;
+	g_watch_cushion_ms = 0;
+	WatchCushionLog("inicio, folga de %d s", WatchCushionFrames() / 60);
+#endif
 
 	player_watch_mode = true;
 	player_playing = true;
@@ -1147,6 +1268,25 @@ void player_GUI(){
 // its whole file is already in memory.
 #define WATCH_RECORD_SAFETY_MARGIN 700
 
+// Before parsing a chat (8) or drop (20) record whose type byte was just read.
+// The broadcaster waits for exactly that whole record: at the live edge the
+// flat margin (700 bytes, dozens of input frames after a short "[SYNC]" line)
+// stopped the playback at every chat line until those frames had arrived.
+static bool WatchEnsureChatRecord() {
+#ifdef WECAMP_BROADCASTER
+	for (;;) {
+		const char* p = PlayBackBuffer.ptr - 1; // the type byte (kept: consumed history is retained)
+		int avail = (int)(PlayBackBuffer.end - p);
+		if (WatchRecordLengthAt(p, avail) > 0 || avail >= WATCH_RECORD_SAFETY_MARGIN)
+			return true; // whole, or malformed: load_str() caps it as before
+		if (!PlayBackBuffer_WatchRefill())
+			return false;
+	}
+#else
+	return WatchEnsureBuffered(WATCH_RECORD_SAFETY_MARGIN);
+#endif
+}
+
 static int player_MPV_records(void*values,int size){
 	n02_TRACE();
 	if (!player_playing)
@@ -1161,6 +1301,9 @@ static int player_MPV_records(void*values,int size){
 		// declared payload, silently desyncing the parser whenever a record
 		// landed near the tail of what had streamed in so far (see
 		// WatchEnsureBuffered()'s own comment).
+#ifdef WECAMP_BROADCASTER
+		WatchCushionWait();
+#endif
 		if (!WatchEnsureBuffered(3)) {
 			player_EndGame();
 			return -1;
@@ -1185,7 +1328,7 @@ static int player_MPV_records(void*values,int size){
 				return l;
 			}
 			if (b==20) {
-				if (!WatchEnsureBuffered(WATCH_RECORD_SAFETY_MARGIN)) {
+				if (!WatchEnsureChatRecord()) {
 					player_EndGame();
 					return -1;
 				}
@@ -1203,7 +1346,7 @@ static int player_MPV_records(void*values,int size){
 				return player_MPV(values, size);
 			}
 			if (b==8) {
-				if (!WatchEnsureBuffered(WATCH_RECORD_SAFETY_MARGIN)) {
+				if (!WatchEnsureChatRecord()) {
 					player_EndGame();
 					return -1;
 				}
@@ -1289,12 +1432,10 @@ static int WatchCStrLength(const char* p, int avail, int cap) {
 	return (avail >= cap) ? cap : 0;
 }
 
-// Length of the complete record at PlayBackBuffer.ptr, as player_MPV()'s
-// watch branch consumes it (0x12 input / 20 drop / 8 chat), or 0 if it's cut
-// off by the end of what's buffered or isn't a known record type.
-static int WatchCompleteRecordLength() {
-	const char* p = PlayBackBuffer.ptr;
-	int avail = (int)(PlayBackBuffer.end - p);
+// Length of the complete record at p (avail bytes buffered from there on), as
+// player_MPV()'s watch branch consumes it (0x12 input / 20 drop / 8 chat), or
+// 0 if it's cut off by the end of what's buffered or isn't a known record type.
+static int WatchRecordLengthAt(const char* p, int avail) {
 	if (p == NULL || avail < 1)
 		return 0;
 
@@ -1318,6 +1459,12 @@ static int WatchCompleteRecordLength() {
 		return (avail - pos >= 4) ? pos + 4 : 0; // player number
 	n = WatchCStrLength(p + pos, avail - pos, 500); // message
 	return (n > 0) ? pos + n : 0;
+}
+
+// The same, for the record at PlayBackBuffer.ptr.
+static int WatchCompleteRecordLength() {
+	const char* p = PlayBackBuffer.ptr;
+	return WatchRecordLengthAt(p, p ? (int)(PlayBackBuffer.end - p) : 0);
 }
 
 static void WatchSeekToFrame(int frame) {
@@ -1389,6 +1536,10 @@ void player_EndGame(){
 	n02_TRACE();
 	player_playing = false;
 	if (player_watch_mode) {
+#ifdef WECAMP_BROADCASTER
+		WatchCushionLog("fim no quadro %d: %d pausa(s) de folga, %.1f s no total",
+			g_watch_frames_consumed, g_watch_cushion_pauses, g_watch_cushion_ms / 1000.0);
+#endif
 		n02_watch_stop();
 		player_watch_mode = false;
 		g_watch_state_sent = false;
