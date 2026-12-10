@@ -24,6 +24,20 @@ ninguém logado na máquina.
    a URL, que pode ser RTMP ou um arquivo.
 5. O ffmpeg é alimentado no ritmo do relógio. Se o input ao vivo atrasar, a
    transmissão segue com a última imagem e silêncio, em vez de travar.
+   - **Folga (desde 2026-12-09):** quando o broadcaster alcança o ao vivo (a
+     partida teve lag e comeu o atraso dele), a DLL não volta a andar a cada lote
+     de ~0,3 s que chega. Isso dava imagem congelada e silêncio várias vezes por
+     segundo, até o fim da live, mesmo depois de a conexão dos jogadores
+     normalizar. Ela faz uma pausa só, até juntar `WECAMP_WATCH_BUFFER_S`
+     segundos de comandos (padrão 5; 0 desliga), e segue com essa folga, que
+     absorve os lags curtos seguintes.
+   - Cada pausa vai para `logs\folga.log`, com a sessão, o quadro e a duração.
+     No fim vai o total.
+   - Linhas de chat (os `[SYNC]`) também não seguram mais a reprodução: antes, a
+     DLL esperava 700 bytes à frente de cada uma, ou seja, dezenas de quadros.
+     Colado no ao vivo, isso parava a cada chat. Agora ela espera só o registro
+     inteiro.
+   - Teste: `tools\watch_folga_test`.
 6. Quando a sessão termina, o fork fecha o ffmpeg com calma, para a live
    terminar direito, e o RetroArch sai.
 7. Se a sessão não começar em 120 s (`WECAMP_BROADCASTER_START_TIMEOUT`), o
@@ -236,7 +250,8 @@ start-broadcast.cmd SESSAO "games\ARQUIVO DO JOGO" SAIDA [SALA]
   `WECAMP_STREAM_PRESET` (ultrafast), `WECAMP_STREAM_FPS` (30),
   `WECAMP_STREAM_ABITRATE` (128k), `WECAMP_FFMPEG`, `WECAMP_STREAM_OVERLAY`
   (PNG por cima do jogo, centralizado no alto - o overlay dos nicks que o agente
-  monta; veja "Overlay dos nicks").
+  monta; veja "Overlay dos nicks"), `WECAMP_WATCH_BUFFER_S` (5: a folga do
+  item 5 de "Como funciona", em segundos; 0 desliga).
 - O agente passa `WECAMP_STREAM_SIZE` = o seu `stream_size` (`config.json`,
   padrão 960x720), o mesmo tamanho em que ele prepara os vídeos de espera e de
   encerramento: eles vão na mesma conexão do YouTube que o jogo.
