@@ -4,7 +4,12 @@
 // fault_proxy.py. Grava em esperado.bin os registros na ordem em que foram
 // entregues ao stream - o que o servidor tem que ter no fim, byte a byte.
 //
-//   stream_test.exe [porta] [frames] [host]     (padrão: 5070, 2400, 127.0.0.1)
+//   stream_test.exe [porta] [frames] [host] [velocidade]
+//       (padrão: 5070, 2400, 127.0.0.1, 1)
+//
+// velocidade = frames por passo de 16 ms: 10 empurra ~600 frames/s, para
+// encher a fila de uma queda longa do servidor (fault_proxy.py --queda) sem
+// esperar os minutos de verdade.
 #include <winsock2.h>
 #include <windows.h>
 #include <stdarg.h>
@@ -38,6 +43,8 @@ int main(int argc, char** argv) {
 	int port = argc > 1 ? atoi(argv[1]) : 5070;
 	int frames = argc > 2 ? atoi(argv[2]) : 2400;
 	const char* host = argc > 3 ? argv[3] : "127.0.0.1";
+	int speed = argc > 4 ? atoi(argv[4]) : 1;
+	if (speed < 1) speed = 1;
 
 	WSADATA wsa;
 	WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -72,7 +79,8 @@ int main(int argc, char** argv) {
 			memcpy(chat + p, text, strlen(text) + 1); p += (int)strlen(text) + 1;
 			Record(chat, p);
 		}
-		Sleep(16);
+		if (f % speed == speed - 1)
+			Sleep(16);
 	}
 	fclose(g_expected);
 
