@@ -285,13 +285,37 @@ def capture_names(ram, st, m):
     return (names, codes) if len(names) >= 8 and len(names) > need else None
 
 
+def pad_sides(ram, m):
+    """Lado de cada controle (1-4 = jogadores 1-4 do Kaillera): 0 LOCAL, 1 VISITA,
+    FF nenhum; None se a RAM não tem a tabela (sobras dos menus). m["pads"] é
+    gravada ao confirmar a tela de controles, por linha (as do LOCAL primeiro),
+    4 bytes cada: o controle da linha (0-3 = 1A, 2, 1B, 1C; FF nenhum), o lado
+    da linha e a linha do parceiro. Os 4 primeiros bytes só parecem os lados no
+    1x1: o 2x2 do Walter de 2026-12-10 (1A+1B LOCAL x 2+1C VISITA) gravou
+    00 02 01 03 / 00 00 01 01 / 01 00 03 02. Igual no WE2002, WE4, WE2000 U-23
+    e J.League 2001 (krec_harness com multitap, 2026-12-11). Sem tabela (WE3):
+    1P LOCAL, 2P VISITA."""
+    if not m["pads"]:
+        return list(NO_PADS)
+    sides = [0xFF] * 4
+    for line in range(4):
+        pad, side = ram[m["pads"] + line], ram[m["pads"] + 4 + line]
+        if pad == 0xFF:
+            continue
+        if pad >= 8 or side > 1:
+            return None
+        if pad < 4:
+            sides[pad] = side
+    return sides
+
+
 def read_state(ram, st, m, teams=None):
     """Estado da partida na RAM (st = RAM ou scratchpad, onde ficam time,
     período, relógio e placar), ou None se não parece uma partida desse motor.
     teams: os times do pontapé inicial (end_resets)."""
     period, clock = st[m["period"]], u16(st, m["clock"])
-    pads = list(ram[m["pads"]:m["pads"] + 4]) if m["pads"] else list(NO_PADS)
-    if period > 4 or any(p not in (0, 1, 0xFF) for p in pads):
+    pads = pad_sides(ram, m)
+    if period > 4 or pads is None:
         return None
     out = []
     size, gs = m["name_len"], m["goal_size"]
@@ -471,9 +495,10 @@ class MatchWatch:
         return dict(st, teams=teams)
 
     def _start(self, mem, m, kickoff, half):
-        # Só partida montada pelos jogadores: um controle em cada lado (o DEMO, CPU x CPU, não tem).
+        # Só partida montada pelos jogadores: um controle em cada lado (o DEMO, CPU x CPU,
+        # e a partida contra a CPU não têm).
         if m["pads"]:
-            pads = self._ram[m["pads"]:m["pads"] + 4]
+            pads = pad_sides(self._ram, m) or []
             if 0 not in pads or 1 not in pads:
                 self.active, self.armed = False, 0
                 return

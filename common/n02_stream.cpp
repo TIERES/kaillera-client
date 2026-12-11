@@ -84,22 +84,31 @@ void n02_stream_configure_from_text(const char* rawEndpoint, const char* default
 ///////////////////////////////////////////////////////////////////////////////
 
 #define N02_STREAM_RECORD_MAX 512
-// At ~60 frames/sec, 512 slots is only ~8.5s of buffering - too little to
-// survive a real network stall (e.g. a slow DNS lookup or a dropped
-// connection needing a retry) without silently dropping the oldest frames.
-// 8192 slots is ~2.3 minutes, a much safer margin; cost is ~4MB static.
-#define N02_STREAM_QUEUE_CAP  8192
 
-struct StreamRecord {
-	int len; // total bytes in data, including the leading type byte
-	char data[N02_STREAM_RECORD_MAX];
-};
+// The records waiting for StreamThread, oldest first, each one stored as
+// [u16 length][the record's bytes] in one growable buffer. It used to be a
+// fixed ring of 8192 records (~2.3 minutes of frames): on 2026-12-09 the
+// WE Camp server stopped answering for ~8 minutes mid-match, the ring
+// overwrote its oldest frames, and the stream on the server lost ~5.4
+// minutes of the match (and later ~40 s more) - every spectator, the
+// broadcaster and the online replay desynced from there on, while the
+// players' own game went on fine. A frame is 27 bytes for 2 players
+// (~1.6 KB/s), so the cap below holds hours of a server outage; only past
+// it does the oldest record go (drop-oldest), as before.
+#ifndef N02_STREAM_QUEUE_INITIAL_BYTES // tools/stream_test builds a tiny queue to test the cap
+#define N02_STREAM_QUEUE_INITIAL_BYTES (256 * 1024)
+#endif
+#ifndef N02_STREAM_QUEUE_MAX_BYTES
+#define N02_STREAM_QUEUE_MAX_BYTES     (64 * 1024 * 1024)
+#endif
 
 static CRITICAL_SECTION g_stream_lock;
 static bool g_stream_lock_init = false;
-static StreamRecord g_stream_queue[N02_STREAM_QUEUE_CAP];
-static int g_stream_q_head = 0; // next write index
-static int g_stream_q_count = 0;
+static char* g_stream_q = NULL;    // the buffer (NULL until the first record)
+static int g_stream_q_cap = 0;     // bytes allocated
+static int g_stream_q_start = 0;   // first byte still queued
+static int g_stream_q_end = 0;     // one past the last byte queued
+static unsigned int g_stream_q_dropped = 0; // records lost to the cap, this session
 
 // Stream offset, in the server's own <session_id>.krec.part coordinates
 // (KRC1 header included - StreamThread always sends it first), right past
@@ -124,6 +133,51 @@ static void StreamEnsureLock() {
 	}
 }
 
+// Moves the queued bytes to the front of the buffer. Callers hold the lock.
+static void StreamQueueCompact() {
+	if (g_stream_q_start == 0)
+		return;
+	int used = g_stream_q_end - g_stream_q_start;
+	if (used > 0)
+		memmove(g_stream_q, g_stream_q + g_stream_q_start, used);
+	g_stream_q_start = 0;
+	g_stream_q_end = used;
+}
+
+// Makes room for `need` more bytes at the end: compacts, then grows the
+// buffer (doubling, up to N02_STREAM_QUEUE_MAX_BYTES), and only when that
+// is not enough (or the allocation fails) drops the oldest records.
+// Callers hold the lock.
+static void StreamQueueReserve(int need) {
+	if (g_stream_q_end + need <= g_stream_q_cap)
+		return;
+	StreamQueueCompact();
+	int used = g_stream_q_end;
+	if (used + need > g_stream_q_cap && g_stream_q_cap < N02_STREAM_QUEUE_MAX_BYTES) {
+		int cap = g_stream_q_cap > 0 ? g_stream_q_cap : N02_STREAM_QUEUE_INITIAL_BYTES;
+		while (cap < used + need && cap < N02_STREAM_QUEUE_MAX_BYTES)
+			cap *= 2;
+		if (cap > N02_STREAM_QUEUE_MAX_BYTES)
+			cap = N02_STREAM_QUEUE_MAX_BYTES;
+		char* grown = (char*)realloc(g_stream_q, cap);
+		if (grown != NULL) {
+			g_stream_q = grown;
+			g_stream_q_cap = cap;
+		}
+	}
+	// Still no room: drop-oldest. g_stream_bytes_enqueued drops with each
+	// record, so the offsets handed to the server stay those of the stream
+	// it will actually get.
+	while (g_stream_q_end + need > g_stream_q_cap && g_stream_q_start < g_stream_q_end) {
+		unsigned short oldLen;
+		memcpy(&oldLen, g_stream_q + g_stream_q_start, 2);
+		g_stream_q_start += 2 + oldLen;
+		g_stream_bytes_enqueued -= oldLen;
+		g_stream_q_dropped++;
+	}
+	StreamQueueCompact();
+}
+
 static void StreamEnqueue(const char* bytes, int len) {
 	if (len <= 0)
 		return;
@@ -131,16 +185,16 @@ static void StreamEnqueue(const char* bytes, int len) {
 		len = N02_STREAM_RECORD_MAX;
 	StreamEnsureLock();
 	EnterCriticalSection(&g_stream_lock);
-	int slot = (g_stream_q_head) % N02_STREAM_QUEUE_CAP;
-	if (g_stream_q_count == N02_STREAM_QUEUE_CAP)
-		g_stream_bytes_enqueued -= g_stream_queue[slot].len; // full - this slot is the oldest record, about to be dropped unsent
-	memcpy(g_stream_queue[slot].data, bytes, len);
-	g_stream_queue[slot].len = len;
-	g_stream_bytes_enqueued += len;
-	g_stream_q_head = (g_stream_q_head + 1) % N02_STREAM_QUEUE_CAP;
-	if (g_stream_q_count < N02_STREAM_QUEUE_CAP)
-		g_stream_q_count++;
-	// else: queue was already full, oldest record just got overwritten (drop-oldest)
+	StreamQueueReserve(2 + len);
+	if (g_stream_q_end + 2 + len <= g_stream_q_cap) {
+		unsigned short recLen = (unsigned short)len;
+		memcpy(g_stream_q + g_stream_q_end, &recLen, 2);
+		memcpy(g_stream_q + g_stream_q_end + 2, bytes, len);
+		g_stream_q_end += 2 + len;
+		g_stream_bytes_enqueued += len;
+	} else {
+		g_stream_q_dropped++; // no buffer at all (the first allocation failed)
+	}
 	LeaveCriticalSection(&g_stream_lock);
 }
 
@@ -150,19 +204,18 @@ static void StreamEnqueue(const char* bytes, int len) {
 static int StreamDrain(char* outBuf, int outCap) {
 	StreamEnsureLock();
 	EnterCriticalSection(&g_stream_lock);
-	int count = g_stream_q_count;
-	int tail = (g_stream_q_head - count + N02_STREAM_QUEUE_CAP) % N02_STREAM_QUEUE_CAP;
 	int written = 0;
-	int consumed = 0;
-	for (int i = 0; i < count; i++) {
-		StreamRecord* rec = &g_stream_queue[(tail + i) % N02_STREAM_QUEUE_CAP];
-		if (written + rec->len > outCap)
+	while (g_stream_q_start < g_stream_q_end) {
+		unsigned short recLen;
+		memcpy(&recLen, g_stream_q + g_stream_q_start, 2);
+		if (written + recLen > outCap)
 			break;
-		memcpy(outBuf + written, rec->data, rec->len);
-		written += rec->len;
-		consumed++;
+		memcpy(outBuf + written, g_stream_q + g_stream_q_start + 2, recLen);
+		written += recLen;
+		g_stream_q_start += 2 + recLen;
 	}
-	g_stream_q_count -= consumed;
+	if (g_stream_q_start == g_stream_q_end)
+		g_stream_q_start = g_stream_q_end = 0; // empty - next record goes at the front
 	LeaveCriticalSection(&g_stream_lock);
 	return written;
 }
@@ -227,8 +280,8 @@ static void BuildSessionHeader(const char* appName, const char* gameName, int pl
 // Cached DNS result for the (essentially static, community-server) stream
 // host - gethostbyname() used to run on *every* POST, and a slow/flaky
 // resolver stalling that blocking call was enough by itself to stall the
-// whole StreamThread for seconds at a time (see the queue-overflow comment
-// on g_stream_queue below).
+// whole StreamThread for seconds at a time (see the comment on g_stream_q
+// above).
 static char g_resolved_host[256] = { 0 };
 static struct in_addr g_resolved_addr;
 static bool g_resolved_valid = false;
@@ -430,13 +483,29 @@ public:
 		char* pendingPayload = NULL;
 		int pendingLen = 0;
 		bool pendingEnded = false;
+		// A full batch went out: more is probably queued (the backlog of a
+		// server outage), so the next one goes right away instead of after
+		// N02_STREAM_BATCH_MS - spectators get back in step sooner.
+		bool backlog = false;
+		unsigned int dropsLogged = 0;
 
 		while (!stop_requested) {
-			Sleep(N02_STREAM_BATCH_MS);
+			if (!backlog)
+				Sleep(N02_STREAM_BATCH_MS);
+			backlog = false;
 
 			if (!havePending) {
 				bool ended = g_session_ended;
 				int n = StreamDrain(sendBuf + sizeof(g_session_header), sizeof(sendBuf) - sizeof(g_session_header));
+				unsigned int drops = g_stream_q_dropped;
+				if (drops != dropsLogged) {
+					StatsAppendLine("stream: queue full - %u record(s) dropped unsent this session", drops);
+					dropsLogged = drops;
+				}
+				// Within a record of the buffer's room: the drain stopped
+				// because the buffer was full, not because the queue ran out.
+				if (n > (int)(sizeof(sendBuf) - sizeof(g_session_header)) - N02_STREAM_RECORD_MAX - 2)
+					backlog = true;
 
 				bool isFirst = (g_session_sequence == 0);
 				char* payload = sendBuf + sizeof(g_session_header);
@@ -460,6 +529,7 @@ public:
 			int result = HttpPostBytes(g_stream_host, g_stream_port, g_stream_path, g_stream_api_key, g_session_id, g_session_owner, g_session_sequence, pendingEnded, pendingPayload, pendingLen, &httpStatus);
 			if (result == N02_STREAM_POST_RETRY) {
 				StatsAppendLine("stream: POST failed (seq %u, %d bytes, HTTP %d) - will retry", g_session_sequence, pendingLen, httpStatus);
+				backlog = false; // retry at the normal pace
 				continue;
 			}
 			if (result == N02_STREAM_POST_REFUSED)
@@ -880,8 +950,14 @@ void n02_stream_start_session(const char* appName, const char* gameName, int pla
 
 	StreamEnsureLock();
 	EnterCriticalSection(&g_stream_lock);
-	g_stream_q_head = 0;
-	g_stream_q_count = 0;
+	g_stream_q_start = 0;
+	g_stream_q_end = 0;
+	g_stream_q_dropped = 0;
+	if (g_stream_q_cap > N02_STREAM_QUEUE_INITIAL_BYTES) { // a past outage grew it - give that back
+		free(g_stream_q);
+		g_stream_q = NULL;
+		g_stream_q_cap = 0;
+	}
 	g_stream_bytes_enqueued = sizeof(g_session_header); // StreamThread's first POST always leads with it
 	g_state_frontend_polling = false;
 	g_state_request_pending = false;
