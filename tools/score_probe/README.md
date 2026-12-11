@@ -52,7 +52,7 @@ memória que o pcsx_rearmed publica, e o krec_harness também
 | Gols LOCAL / VISITA | 0x80075702 / 03 | 0x80075293 / 94 | 0x1F8002D1 / D2 |
 | Gols: 32 registros `autor, assistência (FF = sem), minuto[, 0]`, minuto FF = fim; autor FF = gol contra (na lista do time que ganhou o gol, sem o jogador) | 0x800755C4 / 0x80075644, 4 bytes | 0x80075157 / 0x800751D7, 4 bytes | 0x80107FE5 / 0x80108045, 3 bytes |
 | Elencos (nome em N bytes, índice = autor/assistência) | LOCAL 0x80064570 / VISITA 0x800646E0, 23 x 16 | LOCAL 0x8007490C / VISITA 0x800749E8, 22 x 10 | por time: 0x800C8504 + time x 0xB0, 22 x 8 (japoneses em Shift-JIS: saem sem nome) |
-| Controles 1-4: 0 = LOCAL, 1 = VISITA, FF = sem time (cópias em +4 e +8) | 0x800758D9 | 0x80075469 | não achado: 1P no LOCAL, 2P na VISITA (como a tela de seleção mostra) |
+| Tabela de controles, 12 bytes (ver "Tabela de controles" abaixo) | 0x800758D9 | 0x80075469 | não achado: 1P no LOCAL, 2P na VISITA (como a tela de seleção mostra) |
 | Só na tela de seleção: ponteiro para o nome de cada time | 0x800BF0E8 | 0x800A67C0 (nomes em inglês; a tela mostra em japonês) | 0x801D1B48 (a tela mostra em japonês; o patch "Camera torre TV mode" tem os nomes em português) |
 | Só na tela de seleção: código de 3 letras | os próprios códigos, 4 bytes cada, time 0 em 0x800800DC, descendo | ponteiros em 0x800A6AC0 | os próprios códigos, time 0 em 0x80189B58, descendo |
 | Estado da partida: 0 saída de bola, 1 bola rolando, 2 falta/pênalti a cobrar, 7 gol, 8 disputa de pênaltis (WE3/WE4), 11 replay/comemoração, **10 o juiz encerrou o tempo** (intervalo, fim, gol de ouro, fim dos pênaltis) | 0x80075782 | 0x80075312 | 0x1F80029A (só vale com "dentro da partida" = 1) |
@@ -70,6 +70,35 @@ memória que o pcsx_rearmed publica, e o krec_harness também
 | Chutes de cada jogador (somam os chutes da tela RESULT) | LOCAL 0x80075596 / VISITA 0x800755AD (+ índice) | LOCAL 0x8007512B / VISITA 0x80075141 (+ índice) | LOCAL 0x80107FB9 / VISITA 0x80107FCF (+ índice) |
 | Contundidos: registros de 4 bytes `ID do jogador (u16, veja a linha de baixo), 0, 0` (cruz amarela), FF = o fim da lista; só cresce na partida, o jogo limpa 10 registros ao carregar a partida e depois do fim (0x80073966 foi a 1 no PW26 e ficou em 0 no Euro: não é a quantidade) | 0x80073968 | não procurado | não procurado |
 | ID de cada jogador do elenco, u16 `índice nos dados do jogo, time dos dados`: 22 do LOCAL, os 22 da VISITA logo depois. Numa seleção é `índice no elenco, ID do time`; um time do Master League pega jogadores dos dados de outros times (Master Liga 12: WARLEY, time 94, tem `0..21, 57` - o Koller contundido é `8, 57`, e o time 57 é o "82 FRANCA") | 0x800649F8 (VISITA 0x80064A24) | não procurado | não procurado |
+
+Tabela de controles (WE 2002, WE4, J.League 2001 e WE2000 U-23, o mesmo
+formato): gravada quando a tela de controles é confirmada, com uma linha por
+jogador humano, as do LOCAL primeiro. São três blocos de 4 bytes:
+
+- +0: o controle de cada linha (0-3 = 1A, 2, 1B, 1C na ordem do jogo, que é a
+  dos jogadores 1-4 do Kaillera; FF = linha vazia);
+- +4: o lado da linha (0 LOCAL, 1 VISITA);
+- +8: a linha do parceiro (a própria, se está sozinho no lado).
+
+O lado do controle c é o byte +4 da linha cujo byte +0 é c (`pad_sides()` no
+live_sim.py, `ksync_live_pad_sides()` no fork). Os 4 primeiros bytes sozinhos
+só parecem os lados no 1x1. Até 2026-12-11 o fork lia assim e descartava o 2x2:
+o 2x2 do Walter de 2026-12-10 (TIERES+Gutenberg no LOCAL, 1A+1B, contra
+MTGAMESS+Jefferson, 2+1C) tem `00 02 01 03 / 00 00 01 01 / 01 00 03 02`.
+
+Conferido no krec_harness com 4 controles (multitap), nos quatro jogos:
+
+| Na tela | +0 | +4 | +8 |
+|---|---|---|---|
+| 1A LOCAL, 2 VISITA (1x1) | 00 01 FF FF | 00 01 FF FF | 00 01 FF FF |
+| 1A+1B LOCAL x 2+1C VISITA | 00 02 01 03 | 00 00 01 01 | 01 00 03 02 |
+| 2+1B LOCAL x 1A+1C VISITA | 01 02 00 03 | 00 00 01 01 | 01 00 03 02 |
+| 1C LOCAL x 1A+2 VISITA | 03 00 01 FF | 00 01 01 FF | 00 02 01 FF |
+| 1A sozinho na VISITA contra a CPU | 00 FF FF FF | 01 FF FF FF | 00 01 FF FF |
+| 1A+2 juntos no LOCAL contra a CPU | 00 01 FF FF | 00 00 FF FF | 01 00 02 FF |
+
+Antes da confirmação o bloco +0 fica todo FF e o +4 em 0. Partida contra a
+CPU (sem controle num dos lados) não abre card.
 
 Pontapé inicial: com o período em 0, o relógio salta para a duração do tempo
 (de 0 ou, no WE4 depois de sair pelo menu de pausa, de onde ele seguia
@@ -196,7 +225,7 @@ conferido na tela e na tela RESULT.
 | Gols LOCAL / VISITA | 0x8007114C / 4D (gols de cada tempo nos 4 bytes seguintes de cada lado: 0x7114E LOCAL, 0x71152 VISITA) |
 | Gols: 32 registros de 4 bytes, como no WE 2002 | 0x80071008 / 0x80071088 |
 | Elencos: 26 x 16 bytes (nome até 11 letras + NUL; depois do NUL sobra lixo) | 0x80060D40 / 0x80060EE0 |
-| Controles 1-4 (0 LOCAL, 1 VISITA, FF sem time; cópias em +4 e +8) | 0x80071325 |
+| Tabela de controles, 12 bytes (ver "Tabela de controles") | 0x80071325 |
 | Nome curto de cada time em inglês ("ANTLERS", "YOKOHAM"; sem código de 3 letras): ponteiros, time 0 primeiro - só se abrirem a tela de formação, e dali até o 1º tempo (sem ela, o fork usa os 41 nomes do jogo, os mesmos) | 0x80159F50 |
 | Opções da partida, bits como no WE3/WE4 (bit 0 prorrogação, 1 gol de ouro, 2 pênaltis), gravadas ao carregar a partida; os IDs dos times vêm 4 bytes depois (cópia em 0x80077511) - o mesmo bloco do WE2000 | 0x8006F288 |
 | Estado da partida (os valores do WE 2002; 10 no intervalo e no fim) | 0x800711CE |
@@ -268,7 +297,7 @@ dois replays do Walter (TIERES_ART x TIERES, sem M. Card, "WE2000 - U-23
 | Gols LOCAL / VISITA | 0x80075244 / 45 (gols de cada tempo nos 4 bytes seguintes de cada lado) |
 | Gols: 32 registros de 4 bytes, como no WE 2002 | 0x80075108 / 0x80075188 |
 | Elencos: 22 x 16 bytes | 0x80064518 / 0x80064678 |
-| Controles 1-4 (0 LOCAL, 1 VISITA, FF sem time; cópias em +4 e +8) | 0x8007541D |
+| Tabela de controles, 12 bytes (ver "Tabela de controles") | 0x8007541D |
 | Só na tela de seleção: ponteiro para o nome de cada time (em português, "ESTADOS UNIDOS") | 0x800BD590 |
 | Só na tela de seleção: código de 3 letras, 4 bytes cada, time 0 aqui, descendo | 0x8007FAA0 |
 | Estado da partida (os valores do WE 2002) | 0x800752C6 |
