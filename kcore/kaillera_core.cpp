@@ -1165,7 +1165,8 @@ int kaillera_modify_play_values (void * values, int size) {
 				kx.type = GAMEDATA;
 				kx.store_short(KAILLERAC.REQDATALEN);
 				kx.store_bytes(KAILLERAC.USERDATA.buffer, KAILLERAC.REQDATALEN);
-				KAILLERAC.connection->send_instruction(&kx);
+				// The last KMSG_GAME_IPM messages, not 3: see the define (k_message.h).
+				KAILLERAC.connection->send_instruction(&kx, KMSG_GAME_IPM);
 				KAILLERAC.USERDATA.reset();
 			}
 			int pix = 0;
@@ -1204,8 +1205,10 @@ int kaillera_modify_play_values (void * values, int size) {
 						DWORD tttx = p2p_GetTime();
 						if (tttx - ttx > 10) {
 							ttx = tttx;
+							// After a long burst this is the first packet the server gets: it
+							// must carry every GAMEDATA we sent meanwhile (see KMSG_GAME_IPM).
 							if (KAILLERAC.connection)
-								KAILLERAC.connection->resend_message(5);
+								KAILLERAC.connection->resend_message(KMSG_GAME_IPM);
 							pix++;
 							if (pix == 500){
 								kaillera_core_debug("Lost Connection");

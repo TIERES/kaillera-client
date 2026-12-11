@@ -1,18 +1,28 @@
-// Plays a one-player Kaillera game against a real EmuLinker-K and throws away bursts of the
-// server's packets mid-game, to check what kcore/k_message.h does with the hole that leaves.
+// Plays a one-player Kaillera game against a real EmuLinker-K and throws away bursts of packets
+// mid-game, to check what kcore/k_message.h does with the hole that leaves - in the server's
+// packets (down) or in ours (up).
 //
 // The transport is the DLL's own k_message.h / k_instruction; the game loop copies
-// kaillera_modify_play_values() (send our input, wait for the server's data, resend_message(5)
-// every >10 ms while waiting, the same drop rules). Every input carries a frame counter, and in a
-// one-player game the server sends back exactly our own input - so the counters received must be
-// 0, 1, 2, ... with no gap. A gap = a skipped GAMEDATA/GAMCDATA = what would be a desync.
+// kaillera_modify_play_values() (send our input repeating the last KMSG_GAME_IPM messages, wait for
+// the server's data, resend_message(KMSG_GAME_IPM) every >10 ms while waiting, the same drop rules).
+// Every input carries a frame counter, and in a one-player game the server sends back exactly our
+// own input - so the counters received must be 0, 1, 2, ... with no gap. A gap = a skipped
+// GAMEDATA/GAMCDATA = what would be a desync.
 //
 // Usage: kmsg_game_client <port> <hold|skip> <pong_delay_ms> <frames> <frame:packets,...>
+//                         [down|up] [ipm[/resend]]
 //   hold = k_message::hold_holes on during the game (the fix); skip = the old 250 ms skip.
 //   pong_delay_ms raises the ping the server measures at login, and so the game's frame delay
 //   (the number of frames in flight - more than 4 are needed for a hole the bundles can't cover).
-//   frame:packets = at that frame, the next <packets> datagrams from the server are dropped.
-// Exit codes: 0 = every frame arrived in order, 1 = gap/wrong data, 2 = left the game (lost data),
+//   frame:packets = at that frame, the next <packets> datagrams are dropped:
+//     down (default) = from the server, before they reach k_message;
+//     up = ours to the server, before they reach the socket. A gap in our message numbers makes
+//          EmuLinker-K mark us desynched ("Player dropped a packet") - in a one-player game the
+//          whole game, so it stops sending game data.
+//   ipm/resend = messages per GAMEDATA packet / per resend while waiting (default KMSG_GAME_IPM
+//          for both; "3/5" = the DLL before KMSG_GAME_IPM).
+// Exit codes: 0 = every frame arrived in order, 1 = gap/wrong data, 2 = left the game (lost data)
+//             or the server dropped us (desynch chat, or in up mode no game data for STALL_MS),
 //             3 = setup failed.
 //
 // Build (x64 Native Tools prompt, from this folder):
@@ -37,6 +47,32 @@ static k_message* connp;
 static int drop_budget = 0;
 static int dropped_total = 0;
 
+// Up mode only: no game data from the server for this long = it dropped us (the desynch chat
+// normally says so first). Not in down mode: there a long burst legitimately stalls the game
+// for seconds - the server's resends get thrown away too - and the client waits it out.
+#define STALL_MS 6000
+
+// Client->server loss (up): k_socket::send() calls winsock's sendto(), which winsock.h declares
+// without dllimport - so this definition is the one the linker binds k_socket.cpp to, instead of
+// ws2_32.lib's. A datagram of ours to the server is thrown away here, before it reaches the
+// socket; everything else goes to the real sendto.
+static int up_drop_budget = 0;
+static int up_dropped_total = 0;
+typedef int (PASCAL* sendto_fn)(SOCKET, const char*, int, int, const struct sockaddr*, int);
+int PASCAL FAR sendto(SOCKET s, const char FAR* buf, int len, int flags, const struct sockaddr FAR* to, int tolen) {
+	static sendto_fn real_sendto = (sendto_fn)GetProcAddress(LoadLibraryA("ws2_32.dll"), "sendto");
+	if (up_drop_budget > 0 && connp && s == connp->sock) {
+		up_drop_budget--;
+		up_dropped_total++;
+		return len;
+	}
+	return real_sendto(s, buf, len, flags, to, tolen);
+}
+
+// The server's "Desynch Detected!" chat (PlayerDesynchEvent), English or Portuguese server.
+static bool server_dropped = false;
+static char server_dropped_msg[400];
+
 // Network loss: datagrams that arrive while drop_budget > 0 never reach k_message.
 static void eat_lost_packets() {
 	while (drop_budget > 0 && k_socket::check_sockets(0, 0) && conn.has_data_waiting) {
@@ -53,8 +89,22 @@ static void eat_lost_packets() {
 #define DATALEN 12
 static oslist<char*, 256> cache;     // the client's copy of the server's game data cache
 static oslist<char*, 256> queue;    // frames received, oldest first
+static DWORD last_game_data = 0;     // when the last GAMEDATA/GAMCDATA arrived
 
 static void on_instruction(k_instruction& ki) {
+	if (ki.type == GAMEDATA || ki.type == GAMCDATA)
+		last_game_data = GetTickCount();
+	if (ki.type == GAMECHAT) {
+		char text[320];
+		ki.load_str(text, sizeof(text));
+		printf("  chat <%s> %s\n", ki.user, text);
+		if (strstr(ki.user, "Desynch") || strstr(ki.user, "Dessincroniz") ||
+		    strstr(text, "dropped a packet") || strstr(text, "largou um pacote")) {
+			server_dropped = true;
+			snprintf(server_dropped_msg, sizeof(server_dropped_msg), "%s %s", ki.user, text);
+		}
+		return;
+	}
 	if (getenv("KMSG_TRACE_MSG") && (ki.type == GAMEDATA || ki.type == GAMCDATA))
 		printf("  msg serial %u type %d value %u (buffer_pos %u)\n", (unsigned)conn.last_processed_instruction,
 			(int)ki.type, ki.type == GAMEDATA ? *(unsigned*)(ki.buffer + 2) : (unsigned char)ki.buffer[0],
@@ -139,13 +189,25 @@ static bool wait_for(INSTRUCTION type, int pong_delay, k_instruction* out, int t
 
 int main(int argc, char** argv) {
 	if (argc < 6) {
-		printf("usage: kmsg_game_client <port> <hold|skip> <pong_delay_ms> <frames> <frame:packets,...>\n");
+		printf("usage: kmsg_game_client <port> <hold|skip> <pong_delay_ms> <frames> <frame:packets,...> [down|up] [ipm[/resend]]\n");
 		return 3;
 	}
 	int port = atoi(argv[1]);
 	g_hold = strcmp(argv[2], "hold") == 0;
 	int pong_delay = atoi(argv[3]);
 	int frames = atoi(argv[4]);
+	bool up = argc > 6 && strcmp(argv[6], "up") == 0;
+	int game_ipm = KMSG_GAME_IPM, resend_ipm = KMSG_GAME_IPM;
+	if (argc > 7) {
+		game_ipm = resend_ipm = atoi(argv[7]);
+		const char* slash = strchr(argv[7], '/');
+		if (slash)
+			resend_ipm = atoi(slash + 1);
+	}
+	if (game_ipm < 1 || game_ipm > ICACHESIZE - 1 || resend_ipm < 1 || resend_ipm > ICACHESIZE - 1) {
+		printf("ipm/resend must be 1..%d (out_cache size)\n", ICACHESIZE - 1);
+		return 3;
+	}
 	int loss_frame[16], loss_packets[16], nloss = 0;
 	for (char* p = argv[5]; *p && nloss < 16;) {
 		loss_frame[nloss] = atoi(p);
@@ -180,7 +242,8 @@ int main(int argc, char** argv) {
 	conn.set_addr(&addr);
 	conn.hold_holes = hold_holes;
 	char user[32];
-	sprintf(user, "gt_%s_%u", argv[2], (unsigned)(GetTickCount() % 100000));
+	// The process id keeps the names of clients run side by side apart (the server kicks a duplicate).
+	sprintf(user, "gt_%s_%s%d_%u", argv[2], up ? "up" : "dn", game_ipm, (unsigned)GetCurrentProcessId());
 	k_instruction login;
 	login.type = USERLOGN;
 	login.store_string("kmsg_game_test");
@@ -223,14 +286,22 @@ int main(int argc, char** argv) {
 		return 3;
 	}
 	g_live = true;
-	printf("mode=%s frame delay=%d (in flight %d)\n", argv[2], throughput, dframeno + 1);
+	printf("user=%s mode=%s loss=%s ipm=%d resend=%d frame delay=%d (in flight %d)\n", user, argv[2],
+		up ? "up" : "down", game_ipm, resend_ipm, throughput, dframeno + 1);
 
 	int frameno = 0, received = 0, bad = 0, next_loss = 0, padding = 0;
 	DWORD start = GetTickCount();
+	last_game_data = start;
+	SOCK_SEND_PACKETS = SOCK_SEND_BYTES = 0;
 	for (int f = 0; f < frames; f++) {
 		if (next_loss < nloss && f == loss_frame[next_loss]) {
-			drop_budget += loss_packets[next_loss];
-			printf("frame %d: dropping the next %d packets from the server\n", f, loss_packets[next_loss]);
+			if (up) {
+				up_drop_budget += loss_packets[next_loss];
+				printf("frame %d: dropping the next %d packets to the server\n", f, loss_packets[next_loss]);
+			} else {
+				drop_budget += loss_packets[next_loss];
+				printf("frame %d: dropping the next %d packets from the server\n", f, loss_packets[next_loss]);
+			}
 			next_loss++;
 		}
 		// 60 fps, like an emulator.
@@ -244,13 +315,21 @@ int main(int argc, char** argv) {
 		kx.type = GAMEDATA;
 		kx.store_short(DATALEN);
 		kx.store_bytes(in, DATALEN);
-		conn.send_instruction(&kx);
+		conn.send_instruction(&kx, game_ipm);
 
 		int pix = 0;
 		DWORD ttx = 0;
 		bool delay_frame = false;
 		for (;;) {
 			pump(pix);
+			// The server marked us desynched (a gap in our message numbers) or stopped sending
+			// game data: in a real game this player's input would be zeros from here on.
+			if (server_dropped || (up && queue.length <= 0 && GetTickCount() - last_game_data > STALL_MS)) {
+				printf("frame %d: DROPPED BY THE SERVER - %s (sent %d packets, dropped %d up / %d down)\n", f,
+					server_dropped ? server_dropped_msg : "no game data from the server",
+					SOCK_SEND_PACKETS, up_dropped_total, dropped_total);
+				return 2;
+			}
 			if (frameno < dframeno) {
 				frameno++;
 				delay_frame = true; // return 0: one of the input-delay frames
@@ -270,7 +349,7 @@ int main(int argc, char** argv) {
 				ttx = GetTickCount();
 			} else if (GetTickCount() - ttx > 10) {
 				ttx = GetTickCount();
-				conn.resend_message(5);
+				conn.resend_message(resend_ipm);
 				pix++;
 				if (pix == 500) {
 					printf("frame %d: Lost Connection\n", f);
@@ -303,8 +382,17 @@ int main(int argc, char** argv) {
 		} else
 			received++;
 	}
-	printf("%d frames in %u ms, %d start padding, %d inputs back in order, %d wrong, holes held %u, skipped %u, resend requests %u, dropped %d packets\n",
-		frames, GetTickCount() - start, padding, received, bad, conn.holes_held, conn.holes_skipped, conn.resend_requests, dropped_total);
+	// A late desynch chat (the gap was in the last packets) still counts.
+	pump(200);
+	if (server_dropped) {
+		printf("after the last frame: DROPPED BY THE SERVER - %s\n", server_dropped_msg);
+		return 2;
+	}
+	printf("%d frames in %u ms, %d start padding, %d inputs back in order, %d wrong, holes held %u, skipped %u, resend requests %u, dropped %d packets (%s)\n",
+		frames, GetTickCount() - start, padding, received, bad, conn.holes_held, conn.holes_skipped, conn.resend_requests,
+		up ? up_dropped_total : dropped_total, up ? "to the server" : "from the server");
+	printf("sent %d packets, %d bytes (%d bytes per packet)\n", SOCK_SEND_PACKETS, SOCK_SEND_BYTES,
+		SOCK_SEND_PACKETS ? SOCK_SEND_BYTES / SOCK_SEND_PACKETS : 0);
 
 	k_instruction drop;
 	drop.type = GAMRDROP;
