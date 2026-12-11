@@ -37,6 +37,26 @@
 // in_cache slots: room for the messages that keep arriving while a hole waits for the resend.
 #define KMSG_IN_CACHE_SIZE 64
 
+// How many of our last messages each in-game packet to the server repeats: every GAMEDATA, and
+// the resends while we wait for the server's data. EmuLinker-K checks the message numbers in
+// every bundle a client sends; if the oldest new one is not the one right after the last it got,
+// it logs "dropped a packet" and marks that player desynched for the rest of the game - zeros
+// for his input, "Desynch Detected!" in the chat, and with fewer than 2 players in sync the whole
+// game stops. So a burst of lost packets only goes unnoticed if the first packet after it still
+// carries every message the burst took. The default 3 lost the player to 3 packets in a row
+// (2026-12-10). Before we stall waiting for the server we send at most one GAMEDATA per packet in
+// flight (the game's delay + 1), so this covers a burst of any length up to delay 14 (ping
+// ~230 ms at 60 packets/s) - the most out_cache holds (ICACHESIZE - 1). Cost: 301 bytes per
+// packet with 12-byte input, 18 KB/s at 60 packets/s (tools/kmsg_game_test/README.md).
+#define KMSG_GAME_IPM 15
+
+// A packet leaves out the older (repeated) messages that would take it past this size: below
+// the usual 1500-byte MTU (and PPPoE's 1492), so it is never fragmented, and far from the
+// 2048 bytes EmuLinker-K reads per datagram (Netty's default) - a longer datagram arrives cut and
+// the server can't parse any of it. Only a few long chat lines among the last KMSG_GAME_IPM
+// messages come near it; the newest message always goes.
+#define KMSG_MAX_DATAGRAM 1400
+
 #pragma pack(push, 1)
 
 typedef struct {
@@ -153,12 +173,12 @@ public:
 	        if(max_t > 0) {
 	            for (int i = 0; i < max_t; i++) {
 	                int cache_index = out_cache.size() - i -1;
+	                int l = out_cache[cache_index].head.length;
+					size_t next_len = (size_t)len + sizeof(k_instruction_head) + (size_t)l;
+					if (next_len > sizeof(buf) || (i > 0 && next_len > KMSG_MAX_DATAGRAM))
+						break;
 	                *(k_instruction_head*)buff = out_cache[cache_index].head;
 	                buff += sizeof(k_instruction_head);
-	                int l;
-					l = out_cache[cache_index].head.length;
-					if ((size_t)len + sizeof(k_instruction_head) + (size_t)l > sizeof(buf))
-						break;
 	                memcpy(buff, out_cache[cache_index].body, l);
 	                buff += l;
 	                len += l + sizeof(k_instruction_head);
