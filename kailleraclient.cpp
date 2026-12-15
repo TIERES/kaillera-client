@@ -189,7 +189,20 @@ static int g_game_mc_slots[2] = { N02_MEMCARD_CHOICE_NONE, N02_MEMCARD_CHOICE_NO
 // the "play to the end" notice follows: live scores, championship and
 // friendly results come from it, and whoever leaves mid-game loses triple XP
 // there (Walter, 2026-11-07). Frames since the game started, -1 = no notice.
+//
+// Only for a Winning Eleven game - WE3, WE4, WE2000, WE2001, WE2002 or a
+// patch of one (Walter, 2026-12-13): the only ones WE Camp's Ao vivo shows.
+// RetroArch TIERES tells which engine is running (kailleraGameEngine()) as
+// soon as the game's RAM shows it, a few seconds in; until then the notice
+// waits - in the room / P2P window too. Nothing from it by
+// N02_ENGINE_WAIT_FRAMES (another game, another emulator, an older
+// RetroArch): no notice at all.
 static volatile LONG g_game_notice_frame = -1;
+static volatile LONG g_game_is_we = 0;           // kailleraGameEngine() came for this game
+static volatile LONG g_account_notice_chat = 0;  // the room / P2P window lines still to show
+static LONG g_account_notice_shown = 0;          // frame the screen got the notice, 0 = not yet
+static int g_account_notice_mode = -1;           // get_active_mode_index() at the game's start
+#define N02_ENGINE_WAIT_FRAMES 3600 // 60 s
 // The game starting now is a Reconectar (kaillera_retryconnect_active() only
 // lasts until it goes live): no notices on its screen after the countdown.
 static bool g_game_reconnect = false;
@@ -379,13 +392,18 @@ static void VoiceJoinStart(int numplayers) {
 }
 
 // The WE Camp accounts notice of the game starting now (g_game_notice_frame):
-// worked out here and shown in the room / P2P window at once, on the
-// emulator's screen a few seconds in. Servidor and P2P, 2+ players.
+// worked out here, shown once the game is known to be a Winning Eleven
+// (kailleraGameEngine()) - in the room / P2P window then, on the emulator's
+// screen from a few seconds in. Servidor and P2P, 2+ players.
 static void PrepareAccountNotice(int players) {
 	InterlockedExchange(&g_game_notice_frame, -1);
+	InterlockedExchange(&g_account_notice_chat, 0);
+	InterlockedExchange(&g_game_is_we, 0);
+	g_account_notice_shown = 0;
 	g_account_notice_lines = 0;
 	g_account_notice_all = false;
 	int mode = get_active_mode_index();
+	g_account_notice_mode = mode;
 	if ((mode != 0 && mode != 1) || player_is_watching())
 		return;
 	char names[8][32];
@@ -410,17 +428,48 @@ static void PrepareAccountNotice(int players) {
 		? "Contas verificadas, os lances dessa partida serao exibidos Ao vivo no portal WE Camp!"
 		: "Os lances dessa partida NAO serao registrados no portal WE Camp!");
 	g_account_notice_all = all;
-	for (int i = 0; i < g_account_notice_lines; i++) {
-		if (mode == 0)
-			outpf((char*)"* %s", g_account_notice[i]);
-		else
-			kaillera_ui_gdebug((char*)"* %s", g_account_notice[i]);
-	}
+	// The room / P2P window's lines wait for kailleraGameEngine().
+	InterlockedExchange(&g_account_notice_chat, 1);
 	// Not on a Reconectar's screen: the match's own start showed it already,
 	// and here it came a few seconds after the countdown, over the game coming
 	// back (Walter, 2026-12-08: "remova os avisos apos a contagem").
 	if (!g_game_reconnect)
 		InterlockedExchange(&g_game_notice_frame, 0);
+}
+
+// The room / P2P window's lines of the notice, from a worker thread: the
+// window's chat is another thread's, and the emulator's thread (where
+// kailleraGameEngine() comes) mustn't wait for it.
+struct AccountNoticeChatJob {
+	int mode;
+	int lines;
+	char line[N02_ACCOUNT_NOTICE_MAX][96];
+};
+
+static DWORD WINAPI AccountNoticeChatThread(LPVOID param) {
+	AccountNoticeChatJob* job = (AccountNoticeChatJob*)param;
+	for (int i = 0; i < job->lines; i++) {
+		if (job->mode == 0)
+			outpf((char*)"* %s", job->line[i]);
+		else
+			kaillera_ui_gdebug((char*)"* %s", job->line[i]);
+	}
+	delete job;
+	return 0;
+}
+
+static void ShowAccountNoticeChat() {
+	if (!InterlockedExchange(&g_account_notice_chat, 0))
+		return;
+	AccountNoticeChatJob* job = new AccountNoticeChatJob;
+	job->mode = g_account_notice_mode;
+	job->lines = g_account_notice_lines;
+	memcpy(job->line, g_account_notice, sizeof(job->line));
+	HANDLE t = n02_create_thread(AccountNoticeChatThread, job);
+	if (t)
+		CloseHandle(t);
+	else
+		delete job;
 }
 
 int WINAPI _gameCallback(char *game, int player, int numplayers){
@@ -943,15 +992,23 @@ extern "C" {
 		if (KSSDFA.state==2) {
 			McFlushChat();
 			// Only on this PC's screen - not in the chat, replay or stream.
+			// Only for a Winning Eleven (kailleraGameEngine()): a few seconds
+			// in or as soon as RetroArch knows it, the "play to the end" after.
 			if (g_game_notice_frame >= 0) {
 				LONG frame = ++g_game_notice_frame;
-				if (frame == N02_ACCOUNT_NOTICE_FRAME && infos_copy.chatReceivedCallback)
-					for (int i = 0; i < g_account_notice_lines; i++) {
-						char shown[256]; // the nicks in it may have accents
-						N02AsciiFold(g_account_notice[i], shown, sizeof(shown));
-						infos_copy.chatReceivedCallback((char*)"WE Camp", shown);
+				if (!g_game_is_we) {
+					if (frame >= N02_ENGINE_WAIT_FRAMES)
+						g_game_notice_frame = -1; // not a Winning Eleven: no notice
+				} else if (g_account_notice_shown == 0) {
+					if (frame >= N02_ACCOUNT_NOTICE_FRAME) {
+						g_account_notice_shown = frame;
+						for (int i = 0; i < g_account_notice_lines && infos_copy.chatReceivedCallback; i++) {
+							char shown[256]; // the nicks in it may have accents
+							N02AsciiFold(g_account_notice[i], shown, sizeof(shown));
+							infos_copy.chatReceivedCallback((char*)"WE Camp", shown);
+						}
 					}
-				if (frame >= N02_FINISH_NOTICE_FRAME) {
+				} else if (frame - g_account_notice_shown >= N02_FINISH_NOTICE_FRAME - N02_ACCOUNT_NOTICE_FRAME) {
 					g_game_notice_frame = -1;
 					if (g_account_notice_all && infos_copy.chatReceivedCallback)
 						infos_copy.chatReceivedCallback((char*)"WE Camp", (char*)N02_FINISH_NOTICE);
@@ -1548,6 +1605,18 @@ extern "C" {
 	int KAILLERA_DLLEXP kailleraLiveEnabled(){
 		int mode = get_active_mode_index();
 		return (mode == 0 || mode == 1) && !player_is_watching() && n02_wecamp_logged_in() ? 1 : 0;
+	}
+
+	/* RetroArch TIERES: the game running is a Winning Eleven engine ("WE2002",
+	   "WE4", "WE3", "JWE2001", "WE2000" - patches of them too), once per game
+	   as soon as its RAM shows it, logged in or not. Only then the WE Camp
+	   accounts notice is shown (PrepareAccountNotice()); without it, never. */
+	void KAILLERA_DLLEXP kailleraGameEngine(const char* engine){
+		if (engine == NULL || !engine[0])
+			return;
+		if (InterlockedExchange(&g_game_is_we, 1))
+			return;
+		ShowAccountNoticeChat();
 	}
 
 	/* Placar ao vivo (common/n02_live.h): the match state the frontend read
