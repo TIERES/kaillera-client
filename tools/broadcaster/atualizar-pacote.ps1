@@ -135,7 +135,8 @@ try {
     } else {
         $basePath = Join-Path $work 'broadcaster.zip'
         Write-Host "Baixando $LatestUrl ..."
-        & curl.exe -fL --retry 3 --silent --show-error -o $basePath $LatestUrl
+        # o archive.org corta conexoes no meio (curl 56): tenta de novo continuando de onde parou
+        & curl.exe -fL --retry 8 --retry-delay 20 --retry-all-errors -C - --silent --show-error -o $basePath $LatestUrl
         if ($LASTEXITCODE -ne 0) { throw "O download falhou (curl $LASTEXITCODE)." }
     }
     $baseMd5 = Get-Md5 $basePath
