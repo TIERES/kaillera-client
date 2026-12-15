@@ -6,6 +6,8 @@ retroarch.exe e kailleraclient.dll; com -Agente, tambem os scripts do agente) e 
   montar-broadcaster.ps1 -Kc C:\w\_kc-broadcaster -Exe C:\w\_fork-broadcaster\out\retroarch.exe `
                          -Dll saida\dll\kailleraclient-x64.dll -Saida saida\broadcaster [-Versao 2026.12.09] [-Agente]
 O -Exe fica na pasta do fork (out\retroarch.exe): o BUILD.txt leva o commit do git dois niveis acima dele.
+Tambem gera o pacote light (WE-Camp-Broadcaster-<versao>-light.zip, so os arquivos que uma versao troca)
+e o manifesto broadcaster-light.json que o agente dos broadcasters le para se atualizar sozinho.
 Resultado em <Saida>\broadcaster.json.
 #>
 param(
@@ -37,6 +39,56 @@ Write-Etapa 'Windows Defender'
 Invoke-Defender $zip.FullName
 
 $res = [ordered]@{ versao = $v; nome = $zip.Name; arquivo = $zip.FullName; md5 = (Get-Md5 $zip.FullName); bytes = $zip.Length }
-Save-Texto (Join-Path $Saida 'broadcaster.json') ($res | ConvertTo-Json)
+
+# Light: so os arquivos que uma versao nova troca, tirados do zip completo que acabou de sair (sem a
+# pasta de cima), para a atualizacao automatica do agente (agent.ps1, Step-Update). Mesma lista que o
+# agente aceita ($UpdateFiles no agent.ps1): mude as duas juntas.
+Write-Etapa 'Pacote light (atualizacao automatica)'
+$lightRe = '^(retroarch\.exe|SDL2\.dll|kailleraclient\.dll|cores/pcsx_rearmed_libretro\.dll|start-broadcast\.cmd|ffmpeg-jogo\.cmd|BUILD\.txt|agent/(agent\.ps1|instalar-agente\.ps1|autorizar-youtube\.cmd)|midia/(base[24]|rotulo-[1-4])\.png)$'
+$lightNome = "WE-Camp-Broadcaster-$v-light.zip"
+$lightZip = Join-Path $Saida $lightNome
+$arquivos = [ordered]@{}
+$md5 = [Security.Cryptography.MD5]::Create()
+$src = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+try {
+    # (nao $exe: e o parametro -Exe, [string])
+    $entradaExe = $src.Entries | Where-Object { $_.FullName -match '(^|/)retroarch\.exe$' } | Select-Object -First 1
+    if (-not $entradaExe) { throw 'o zip completo nao tem retroarch.exe' }
+    $prefixo = $entradaExe.FullName.Substring(0, $entradaExe.FullName.Length - 'retroarch.exe'.Length)
+    $dst = [IO.Compression.ZipFile]::Open($lightZip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($e in $src.Entries | Sort-Object FullName) {
+            if (-not $e.FullName.StartsWith($prefixo) -or $e.FullName.EndsWith('/')) { continue }
+            $rel = $e.FullName.Substring($prefixo.Length)
+            if ($rel -notmatch $lightRe) { continue }
+            $s = $e.Open()
+            try { $arquivos[$rel] = ([BitConverter]::ToString($md5.ComputeHash($s)) -replace '-', '').ToLowerInvariant() } finally { $s.Dispose() }
+            $novo = $dst.CreateEntry($rel, [IO.Compression.CompressionLevel]::Optimal)
+            $novo.LastWriteTime = $e.LastWriteTime
+            $in = $e.Open(); $out = $novo.Open()
+            try { $in.CopyTo($out) } finally { $out.Dispose(); $in.Dispose() }
+        }
+    } finally { $dst.Dispose() }
+} finally { $src.Dispose() }
+foreach ($obrig in 'retroarch.exe', 'kailleraclient.dll', 'agent/agent.ps1') {
+    if (-not $arquivos.Contains($obrig)) { throw "o pacote light ficou sem $obrig" }
+}
+Invoke-Defender $lightZip
+$li = Get-Item -LiteralPath $lightZip
+$manifesto = [ordered]@{
+    versao   = $v
+    url      = "https://archive.org/download/$Script:Item/broadcaster/$lightNome"
+    md5      = (Get-Md5 $lightZip)
+    bytes    = $li.Length
+    gerado   = (Get-Date).ToString('o')
+    arquivos = $arquivos
+}
+$manifestoArq = Join-Path $Saida 'broadcaster-light.json'
+Save-Texto $manifestoArq ($manifesto | ConvertTo-Json -Depth 4)
+$res.light = [ordered]@{ nome = $lightNome; arquivo = $li.FullName; md5 = $manifesto.md5; bytes = $li.Length; manifesto = $manifestoArq }
+foreach ($k in $arquivos.Keys) { Write-Host "  $k  $($arquivos[$k])" }
+
+Save-Texto (Join-Path $Saida 'broadcaster.json') ($res | ConvertTo-Json -Depth 4)
 Write-Etapa 'Resumo'
 Write-Host ("  {0}  {1:N1} MB  md5 {2}" -f $res.nome, ($res.bytes / 1MB), $res.md5)
+Write-Host ("  {0}  {1:N1} MB  md5 {2}" -f $lightNome, ($li.Length / 1MB), $manifesto.md5)

@@ -2,6 +2,7 @@
 // Compila a DLL e o retroarch.exe dos branches feature/wecamp-broadcaster, gera o zip com o
 // tools/broadcaster/atualizar-pacote.ps1 do branch e, em seguida (sem parar para perguntar), envia ao
 // archive.org (versao + broadcaster.zip) e aponta o "Baixar a ultima versao" de /admin/transmissoes para ela.
+// Por ultimo o pacote light + broadcaster-light.json: os broadcasters se atualizam sozinhos (agente, a cada 30 min).
 // SO_MONTAR: para no zip (nos artefatos do build) - nada vai ao archive.org nem ao site; para testar.
 pipeline {
     agent none
@@ -14,7 +15,7 @@ pipeline {
         string(name: 'VERSAO', defaultValue: '', trim: true,
                description: 'Em branco: a data de hoje (aaaa.MM.dd, depois -2, -3...). Letras, numeros, . _ -')
         booleanParam(name: 'AGENTE', defaultValue: false,
-                     description: 'Troca tambem agent.ps1, instalar-agente.ps1, autorizar-youtube.cmd e start-broadcast.cmd pelos do branch')
+                     description: 'Troca tambem agent.ps1, instalar-agente.ps1, autorizar-youtube.cmd, start-broadcast.cmd e ffmpeg-jogo.cmd pelos do branch')
         string(name: 'KC_REF', defaultValue: 'feature/wecamp-broadcaster', trim: true, description: 'Branch do kaillera-client (DLL)')
         string(name: 'FORK_REF', defaultValue: 'feature/wecamp-broadcaster', trim: true, description: 'Branch do retroarch-k3-ffw (exe)')
         booleanParam(name: 'SO_MONTAR', defaultValue: false,
@@ -45,7 +46,7 @@ pipeline {
                     if ($env:AGENTE -eq 'true') { $a.Agente = $true }
                     .\\jenkins\\lib\\montar-broadcaster.ps1 @a
                 '''
-                archiveArtifacts artifacts: 'saida/broadcaster/*.zip, saida/broadcaster/broadcaster.json', fingerprint: true
+                archiveArtifacts artifacts: 'saida/broadcaster/*.zip, saida/broadcaster/broadcaster.json, saida/broadcaster/broadcaster-light.json', fingerprint: true
                 script {
                     def b = readJSON file: 'saida/broadcaster/broadcaster.json'
                     if (params.SO_MONTAR) {

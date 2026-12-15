@@ -121,9 +121,10 @@ function Send-Archive([string]$arquivo, [string]$nome) {
     $bytes = (Get-Item -LiteralPath $arquivo).Length
     Write-Host ("  enviando {0} ({1:N1} MB) -> {2}/{3}" -f (Split-Path $arquivo -Leaf), ($bytes / 1MB), $Script:Item, $nome)
     $t0 = Get-Date
+    $tipo = if ($nome -like '*.json') { 'application/json' } else { 'application/zip' }
     $code = & curl.exe -s -S -o NUL -w '%{http_code}' --retry 3 --retry-delay 20 -T $arquivo `
         -H "authorization: LOW $($env:IA_ACCESS):$($env:IA_SECRET)" `
-        -H "x-archive-size-hint: $bytes" -H 'Content-Type: application/zip' `
+        -H "x-archive-size-hint: $bytes" -H "Content-Type: $tipo" `
         -H 'x-archive-queue-derive: 0' `
         "https://s3.us.archive.org/$Script:Item/$nome"
     if ($LASTEXITCODE -ne 0 -or $code -ne '200') { throw "envio ao archive.org falhou: $nome (curl $LASTEXITCODE, HTTP $code)" }
