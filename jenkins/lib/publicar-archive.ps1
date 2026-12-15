@@ -6,7 +6,9 @@ o md5 de cada um (o link do completo costuma levar ~90 s para responder; em dia 
   publicar-archive.ps1 -Arquivo x.zip -Nome 'broadcaster/x-2026.12.09.zip,broadcaster/broadcaster.zip'
                                                                um arquivo, com um ou mais nomes
 
-Se o archive.org ja tem o mesmo nome com o mesmo md5, nao envia de novo. Com o mesmo nome e outro md5
+Se o archive.org ja tem o mesmo nome com o mesmo md5, nao envia de novo. Um arquivo com varios nomes
+sobe uma vez so: os outros nomes sao copias feitas dentro do archive.org (Copy-Archive; se ele recusar,
+envia de novo). Com o mesmo nome e outro md5
 so substitui com -Substituir (nunca para os zips com numero de versao, que nao deveriam existir ainda).
 Excecao (-Pacote): release retomado. Se o atualizador ainda nao serve essa versao, ninguem baixa esses
 zips ainda (o card do site segue o atualizador), entao os zips da versao sao substituidos pelos deste
@@ -48,6 +50,11 @@ if ($Pacote) {
     $retomado = [bool]$publicado -and $p.novo -and $p.novo -ne $publicado
 }
 $esperar = @()
+# md5 -> o 1o nome com esse conteudo (ja no archive.org ou enviado agora): os outros nomes do mesmo
+# arquivo (broadcaster.zip) sao copiados dele dentro do archive.org, sem mandar os bytes de novo -
+# um 2o envio de 129 MB pelo upload do notebook levava meia hora e o archive.org chegou a derrubar a
+# conexao no meio (build 15 do broadcaster, curl 55).
+$origem = @{}
 foreach ($e in $envios) {
     if ($e.Nome -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$') { throw "nome invalido: $($e.Nome)" }
     $md5 = Get-Md5 $e.Arquivo
@@ -61,8 +68,16 @@ foreach ($e in $envios) {
             }
             Write-Warning "$($e.Nome) ja existe no archive.org com outro md5 ($($la.md5)), mas o atualizador ainda serve $($publicado): release retomado, substituido pelo deste build"
         }
-        Send-Archive $e.Arquivo $e.Nome
+        $de = $origem[$md5]
+        $copiado = $false
+        if ($de) {
+            # a copia precisa do original ja processado no item
+            Wait-Archive $de $md5 $Minutos
+            $copiado = Copy-Archive $de $e.Nome
+        }
+        if (-not $copiado) { Send-Archive $e.Arquivo $e.Nome }
     }
+    if (-not $origem.ContainsKey($md5)) { $origem[$md5] = $e.Nome }
     $esperar += @{ Nome = $e.Nome; Md5 = $md5 }
 }
 Write-Host '  esperando o archive.org confirmar...'

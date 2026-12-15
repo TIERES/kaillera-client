@@ -20,9 +20,15 @@ pipeline {
         string(name: 'FORK_REF', defaultValue: 'feature/wecamp-broadcaster', trim: true, description: 'Branch do retroarch-k3-ffw (exe)')
         booleanParam(name: 'SO_MONTAR', defaultValue: false,
                      description: 'So monta o zip (fica nos artefatos do build), sem publicar: nao vai ao archive.org nem muda o site. Para testar.')
+        string(name: 'REPUBLICAR', defaultValue: '', trim: true,
+               description: 'Numero de um build anterior (ex.: 15): nao compila nem monta - publica de novo os zips dele (artefatos), pulando o que ja esta no archive.org. Para terminar uma publicacao que falhou no meio.')
     }
     stages {
         stage('DLL do broadcaster') {
+            when {
+                beforeAgent true
+                expression { !params.REPUBLICAR }
+            }
             agent any
             steps {
                 checkout scm
@@ -30,12 +36,20 @@ pipeline {
             }
         }
         stage('retroarch.exe do broadcaster') {
+            when {
+                beforeAgent true
+                expression { !params.REPUBLICAR }
+            }
             agent any
             steps {
                 powershell '.\\jenkins\\lib\\compilar-fork.ps1 -Pasta C:\\w\\_fork-broadcaster -Ref $env:FORK_REF -Marcador WECAMP_STREAM_URL -Copiar saida\\exe'
             }
         }
         stage('Pacote') {
+            when {
+                beforeAgent true
+                expression { !params.REPUBLICAR }
+            }
             agent any
             steps {
                 // o exe vai direto da pasta do fork: o atualizar-pacote escreve no BUILD.txt o commit do
@@ -66,6 +80,25 @@ pipeline {
             }
             agent any
             steps {
+                script {
+                    if (params.REPUBLICAR) {
+                        // os scripts deste commit; os zips, dos artefatos guardados do build pedido
+                        checkout scm
+                        powershell '''
+                            $n = $env:REPUBLICAR
+                            if ($n -notmatch '^[0-9]+$') { throw "REPUBLICAR: o numero de um build (ex.: 15), nao '$n'" }
+                            $de = Join-Path $env:JENKINS_HOME "jobs\\$env:JOB_NAME\\builds\\$n\\archive\\saida\\broadcaster"
+                            if (-not (Test-Path "$de\\broadcaster.json")) { throw "o build #$n nao tem mais os artefatos do pacote ($de)" }
+                            New-Item -ItemType Directory -Force saida\\broadcaster | Out-Null
+                            Get-ChildItem saida\\broadcaster -File | Remove-Item -Force
+                            Copy-Item "$de\\*" saida\\broadcaster -Force
+                            Get-ChildItem saida\\broadcaster | ForEach-Object { Write-Host ("  {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
+                        '''
+                        def b = readJSON file: 'saida/broadcaster/broadcaster.json'
+                        echo "Republicando ${b.nome} (md5 ${b.md5}) do build #${params.REPUBLICAR}."
+                        currentBuild.description = "broadcaster ${b.versao} - republicado do build #${params.REPUBLICAR}"
+                    }
+                }
                 withCredentials([usernamePassword(credentialsId: 'archive-org', usernameVariable: 'IA_ACCESS', passwordVariable: 'IA_SECRET'),
                                  sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
                     powershell '.\\jenkins\\lib\\publicar-broadcaster.ps1 -Info saida\\broadcaster\\broadcaster.json'
