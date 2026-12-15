@@ -93,8 +93,29 @@ O `agent\agent.ps1` roda como tarefa agendada (SYSTEM, na inicialização). A ca
 ocupa um núcleo inteiro por ~1 min e poderia engasgar as outras.
 
 **Atualização do agente:** a tarefa agendada roda o agente na inicialização e, se ele não estiver rodando, a cada 5 min.
-Quando o `agent.ps1` ou o `config.json` mudam, o agente sai sozinho assim que estiver ocioso, e a tarefa o abre de novo
-já com a versão nova.
+Quando o `agent.ps1` ou o `config.json` mudam, o agente sai sozinho assim que estiver ocioso e pede à tarefa que o abra
+de novo, já com a versão nova (em ~10 s).
+
+**Atualização automática do broadcaster** (2026-12-15): a cada `update_minutes` (padrão 30), sem nada no ar, o agente
+lê `https://archive.org/download/one-two-iso/broadcaster/broadcaster-light.json` (`update_url`). O job `broadcaster`
+da Jenkins publica esse manifesto junto com o `WE-Camp-Broadcaster-<versão>-light.zip`, que traz só os arquivos que
+uma versão nova troca:
+- `retroarch.exe`, `SDL2.dll`, `kailleraclient.dll` e `cores\pcsx_rearmed_libretro.dll`;
+- `start-broadcast.cmd`, `ffmpeg-jogo.cmd` e os scripts do agente;
+- as peças do overlay e o `BUILD.txt`.
+
+Como funciona:
+- **Versão nova** (outra que a de `agent\state\pacote.json`): o agente baixa o zip em segundo plano e confere os
+  MD5 do zip e de cada arquivo.
+- **Troca:** sem trabalho no ar e sem `retroarch.exe` rodando, troca só os arquivos diferentes.
+  - Os antigos vão para `backup\<data>-<versão anterior>`, e as 3 últimas atualizações ficam guardadas.
+  - Se um arquivo não puder ser trocado, os que já foram voltam.
+- **Agente novo:** se o `agent.ps1` mudou, o agente reinicia.
+- **No site:** `/admin/transmissoes` mostra a versão instalada e o andamento.
+- **Nunca troca:** jogos, BIOS, `config.json`, `retroarch.cfg` e os tokens do YouTube.
+- **Desligar:** `"auto_update": false` no `config.json`.
+- **Troca feita à mão:** só é desfeita pela próxima versão publicada.
+- **Tarefa agendada:** o `instalar-agente.ps1` novo não roda sozinho. Se a tarefa mudar, rode-o de novo.
 
 **Atualização das ISOs:** a cada hora o agente consulta `GET /api/broadcaster/isos`.
 

@@ -7,5 +7,7 @@
   "ffmpeg": "C:\\broadcaster\\ffmpeg\\ffmpeg.exe",
   "min_free_gb": 5,
   "sync_all": true,
-  "max_job_hours": 3
+  "max_job_hours": 3,
+  "auto_update": true,
+  "update_minutes": 30
 }

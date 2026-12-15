@@ -23,6 +23,9 @@
   Every hour it also checks the ISO registry (GET /api/broadcaster/isos):
   updated ISOs it holds are downloaded again, and missing ones too
   ("sync_all"), while the disk keeps "min_free_gb" free.
+  Every "update_minutes" (30) it checks archive.org for a new broadcaster version
+  (broadcaster/broadcaster-light.json, published by the Jenkins "broadcaster" job) and,
+  with nothing on the air, swaps the files that changed - see Step-Update.
 
   Usage:
     agent.ps1               run (the scheduled task does this)
@@ -36,7 +39,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.09.2'
+$AgentVersion = 'agent-2026.12.15'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -81,6 +84,10 @@ if (-not $FfmpegExe) {
 }
 $FfprobeExe = Join-Path (Split-Path $FfmpegExe -Parent) 'ffprobe.exe'
 $GameFfmpeg = Join-Path $Root 'ffmpeg-jogo.cmd'
+# Automatic update (Walter, 2026-12-15): the light package's manifest on archive.org.
+$AutoUpdate = [bool](Get-Cfg 'auto_update' $true)
+$UpdateUrl = [string](Get-Cfg 'update_url' 'https://archive.org/download/one-two-iso/broadcaster/broadcaster-light.json')
+$UpdateMinutes = [double](Get-Cfg 'update_minutes' 30)
 if (-not $ClientSecretPath) {
     # The newest one, if a new OAuth client was created later.
     $found = Get-ChildItem (Join-Path $Root 'assets') -Filter 'client_secret_*.json' -ErrorAction SilentlyContinue |
@@ -883,7 +890,169 @@ function Get-Status {
     $yt = if (Test-Path $TokenPath) { 'autorizado' } else { 'nao autorizado' }
     $dl = if ($script:Download) { $script:Download.file } else { '' }
     return @{ cpu = $cpu; youtube = $yt; isos = $script:Index.Count; downloading = $dl; disk_free_gb = (Get-FreeGB);
-              waiting_isos = $script:Wanted.Count }
+              waiting_isos = $script:Wanted.Count; pacote = $script:Package; atualizacao = $script:UpdateNote }
+}
+
+# --- automatic update ------------------------------------------------------------------
+# The Jenkins "broadcaster" job publishes on archive.org, besides the full zip, a light one
+# (WE-Camp-Broadcaster-<version>-light.zip: the files a new version changes - exe, DLL, core, agent,
+# launch scripts, overlay pieces, BUILD.txt) and its manifest, broadcaster/broadcaster-light.json:
+#   { "versao": "...", "url": "<the manifest's folder>/...-light.zip", "md5": "...", "bytes": N,
+#     "arquivos": { "retroarch.exe": "<md5>", "agent/agent.ps1": "<md5>", ... } }
+# Every $UpdateMinutes, with nothing on the air, the agent reads it. A version other than the one
+# installed (state\pacote.json): downloads the light zip in the background, checks the md5s and,
+# again with nothing on the air (no job, no RetroArch), swaps only the files that differ - the old
+# ones go to backup\ (the last 3 updates are kept). If one cannot be swapped, the ones already
+# swapped go back. A new agent.ps1: the agent exits and starts again (the main loop).
+# Games, BIOS, config.json, retroarch.cfg and the YouTube tokens are never in it.
+$UpdateStatePath = Join-Path $StateDir 'pacote.json'
+$UpdateDir = Join-Path $RunDir 'atualizacao'
+$BackupDir = Join-Path $Root 'backup'
+# The only files an update may write (a manifest naming anything else is refused).
+$UpdateFiles = '^(retroarch\.exe|SDL2\.dll|kailleraclient\.dll|cores/pcsx_rearmed_libretro\.dll|start-broadcast\.cmd|ffmpeg-jogo\.cmd|BUILD\.txt|agent/(agent\.ps1|instalar-agente\.ps1|autorizar-youtube\.cmd)|midia/(base[24]|rotulo-[1-4])\.png)$'
+$script:Package = ''          # the version installed
+$script:UpdateNote = ''       # the last thing worth showing on the site (error, waiting...)
+$script:Update = $null        # @{ m; diff; zip; proc; started; staged }
+$script:NextUpdateCheck = (Get-Date).AddMinutes(1)
+if (Test-Path $UpdateStatePath) {
+    try { $script:Package = [string](Get-Content $UpdateStatePath -Raw | ConvertFrom-Json).versao } catch { }
+}
+
+function Get-FileMd5([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm MD5).Hash.ToLowerInvariant() }
+
+function Test-Idle {
+    if (@($script:Jobs.Values | Where-Object { $_.state -in @('preparing', 'running', 'closing') }).Count) { return $false }
+    if (Get-Process retroarch -ErrorAction SilentlyContinue) { return $false }   # a test by hand, too
+    return $true
+}
+
+function Stop-Update([string]$why) {
+    $u = $script:Update
+    $script:Update = $null
+    if ($u -and $u.proc -and -not $u.proc.HasExited) { try { $u.proc.Kill() } catch { } }
+    Remove-Item -LiteralPath $UpdateDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($why) { $script:UpdateNote = $why; Write-Log "Atualizacao: $why" }
+}
+
+function Start-Update {
+    $m = Invoke-Http 'GET' ($UpdateUrl + '?t=' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    if (-not $m -or -not $m.versao -or -not $m.url -or -not $m.md5 -or -not $m.arquivos) { throw 'manifesto incompleto' }
+    $versao = [string]$m.versao
+    if ($versao -eq $script:Package) { $script:UpdateNote = ''; return }
+    # The zip must sit next to the manifest (same folder on archive.org).
+    $base = $UpdateUrl.Substring(0, $UpdateUrl.LastIndexOf('/') + 1)
+    $rest = if (([string]$m.url).StartsWith($base)) { ([string]$m.url).Substring($base.Length) } else { '' }
+    if ($rest -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$') { throw "endereco do pacote recusado: $($m.url)" }
+    $files = [ordered]@{}
+    foreach ($p in $m.arquivos.PSObject.Properties) {
+        if ($p.Name -notmatch $UpdateFiles) { throw "o manifesto $versao tem um arquivo que nao pode ser trocado: $($p.Name)" }
+        if ([string]$p.Value -notmatch '^[0-9a-fA-F]{32}$') { throw "md5 invalido no manifesto: $($p.Name)" }
+        $files[$p.Name] = ([string]$p.Value).ToLowerInvariant()
+    }
+    $diff = @($files.Keys | Where-Object {
+        $local = Join-Path $Root ($_ -replace '/', '\')
+        -not (Test-Path -LiteralPath $local) -or (Get-FileMd5 $local) -ne $files[$_] })
+    if (-not $diff.Count) {
+        Save-Json ([pscustomobject]@{ versao = $versao; aplicado_em = (Get-Date).ToString('o'); arquivos = @() }) $UpdateStatePath
+        $script:Package = $versao; $script:UpdateNote = ''
+        Write-Log "Pacote ${versao}: os arquivos ja eram iguais."
+        return
+    }
+    Remove-Item -LiteralPath $UpdateDir -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $UpdateDir | Out-Null
+    $zip = Join-Path $UpdateDir 'light.zip'
+    $curlArgs = @('-L', '--fail', '--silent', '--show-error', '--retry', '5', '--retry-delay', '15', '--retry-all-errors',
+        '-o', "`"$zip`"", "`"$($m.url)`"")
+    $proc = Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs -PassThru -WindowStyle Hidden
+    $null = $proc.Handle  # keeps the handle, or ExitCode stays empty
+    $script:Update = @{ m = $m; files = $files; diff = $diff; zip = $zip; proc = $proc; started = Get-Date; staged = $false }
+    $script:UpdateNote = "baixando $versao"
+    Write-Log ("Versao nova do broadcaster: {0} (instalada: {1}). Baixando {2} - muda {3}." -f $versao,
+        $(if ($script:Package) { $script:Package } else { 'desconhecida' }), $m.url, ($diff -join ', '))
+}
+
+function Expand-Update($u) {
+    if ((Get-FileMd5 $u.zip) -ne ([string]$u.m.md5).ToLowerInvariant()) { throw 'o zip baixado nao tem o md5 do manifesto' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $new = Join-Path $UpdateDir 'novo'
+    $z = [IO.Compression.ZipFile]::OpenRead($u.zip)
+    try {
+        foreach ($name in $u.diff) {
+            $e = $z.GetEntry($name)
+            if (-not $e) { throw "o zip nao tem $name" }
+            $out = Join-Path $new ($name -replace '/', '\')
+            New-Item -ItemType Directory -Force (Split-Path $out -Parent) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true)
+            if ((Get-FileMd5 $out) -ne $u.files[$name]) { throw "$name no zip nao tem o md5 do manifesto" }
+        }
+    } finally { $z.Dispose() }
+    $u.new = $new
+}
+
+function Install-Update($u) {
+    $versao = [string]$u.m.versao
+    $old = if ($script:Package) { $script:Package } else { 'anterior' }
+    $bk = Join-Path $BackupDir ('{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ($old -replace '[^0-9A-Za-z._-]', '_'))
+    $done = @()
+    try {
+        foreach ($name in $u.diff) {
+            $rel = $name -replace '/', '\'
+            $target = Join-Path $Root $rel
+            if (Test-Path -LiteralPath $target) {
+                $save = Join-Path $bk $rel
+                New-Item -ItemType Directory -Force (Split-Path $save -Parent) | Out-Null
+                Copy-Item -LiteralPath $target -Destination $save -Force
+            } else { New-Item -ItemType Directory -Force (Split-Path $target -Parent) | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $u.new $rel) -Destination $target -Force
+            $done += $name
+        }
+    } catch {
+        $err = $_.Exception.Message
+        foreach ($name in $done) {
+            $rel = $name -replace '/', '\'
+            $save = Join-Path $bk $rel
+            try {
+                if (Test-Path -LiteralPath $save) { Copy-Item -LiteralPath $save -Destination (Join-Path $Root $rel) -Force }
+                else { Remove-Item -LiteralPath (Join-Path $Root $rel) -Force }
+            } catch { Write-Log "Atualizacao: nao consegui voltar $name - $($_.Exception.Message)" }
+        }
+        throw "nao consegui trocar os arquivos ($err); os ja trocados voltaram"
+    }
+    Save-Json ([pscustomobject]@{ versao = $versao; anterior = $script:Package; aplicado_em = (Get-Date).ToString('o'); arquivos = $done;
+        backup = $bk }) $UpdateStatePath
+    $script:Package = $versao; $script:UpdateNote = ''
+    Write-Log "Broadcaster atualizado para $versao ($($done -join ', ')); os anteriores ficaram em $bk."
+    # The last 3 backups are kept.
+    Get-ChildItem -LiteralPath $BackupDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending |
+        Select-Object -Skip 3 | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Step-Update {
+    if (-not $AutoUpdate) { return }
+    $u = $script:Update
+    if ($u -and $u.proc) {
+        if (-not $u.proc.HasExited) {
+            if (((Get-Date) - $u.started).TotalMinutes -gt 30) { Stop-Update 'falhou: o download do pacote passou de 30 min' }
+            return
+        }
+        $code = $u.proc.ExitCode
+        $u.proc = $null
+        if ($code -ne 0 -or -not (Test-Path -LiteralPath $u.zip)) { Stop-Update "falhou: download do pacote $($u.m.versao) (curl $code)"; return }
+        try { Expand-Update $u; $u.staged = $true }
+        catch { Stop-Update "falhou: pacote $($u.m.versao) - $($_.Exception.Message)"; return }
+    }
+    if ($u -and $u.staged) {
+        # Only with nothing on the air: until then it waits here, ready.
+        if (-not (Test-Idle)) { $script:UpdateNote = "$($u.m.versao) pronta, esperando a transmissao acabar"; return }
+        try { Install-Update $u; Stop-Update '' }
+        catch { Stop-Update "falhou: $($u.m.versao) - $($_.Exception.Message)" }
+        return
+    }
+    if ((Get-Date) -lt $script:NextUpdateCheck) { return }
+    if (-not (Test-Idle)) { $script:NextUpdateCheck = (Get-Date).AddMinutes(5); return }
+    $script:NextUpdateCheck = (Get-Date).AddMinutes($UpdateMinutes)
+    try { Start-Update }
+    catch { Stop-Update "falhou: $($_.Exception.Message)" }
 }
 
 # --- main -------------------------------------------------------------------------
@@ -930,16 +1099,19 @@ $pollSeconds = 5
 # (every 5 min), with the new code/config.
 $selfStamp = (Get-Item -LiteralPath $PSCommandPath).LastWriteTimeUtc
 $cfgStamp = (Get-Item -LiteralPath $ConfigPath).LastWriteTimeUtc
+$restart = $false
 while ($true) {
     $busy = @($script:Jobs.Values | Where-Object { $_.state -in @('preparing', 'running', 'closing') }).Count
     if (-not $busy -and -not $script:Download -and (((Get-Item -LiteralPath $PSCommandPath).LastWriteTimeUtc -ne $selfStamp) -or
             ((Get-Item -LiteralPath $ConfigPath).LastWriteTimeUtc -ne $cfgStamp))) {
         Write-Log 'agent.ps1 ou config.json mudou: saindo para a tarefa agendada abrir de novo.'
+        $restart = $true
         break
     }
     try {
         foreach ($job in @($script:Jobs.Values)) { Step-Job $job }
         Step-Downloads
+        Step-Update
         $r = Invoke-Site 'POST' '/api/broadcaster/poll' @{ version = $AgentVersion; slots = $Slots; status = (Get-Status); jobs = (Get-Reports) }
         if ($r.poll_seconds) { $pollSeconds = [int]$r.poll_seconds }
         # Final states reported: forget them (twice, in case a reply got lost).
@@ -970,4 +1142,13 @@ while ($true) {
             }
         }
     }
+}
+if ($restart) {
+    # The new agent.ps1 / config.json at once, not at the task's next 5 min: a detached cmd runs the
+    # scheduled task again a few seconds after this process is gone (while it runs, /Run is ignored).
+    $mutex.ReleaseMutex()
+    try {
+        Start-Process -FilePath 'cmd.exe' -WindowStyle Hidden -ArgumentList '/d', '/c',
+            'ping -n 8 127.0.0.1 >nul & schtasks.exe /Run /TN "WE Camp Broadcaster" >nul 2>&1' | Out-Null
+    } catch { Write-Log "Aviso: nao consegui pedir o reinicio pela tarefa agendada: $($_.Exception.Message)" }
 }

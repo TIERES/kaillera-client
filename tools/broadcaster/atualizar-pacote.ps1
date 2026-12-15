@@ -13,7 +13,8 @@ Arquivos trocados (o resto do zip - agente, FFmpeg, videos, runtimes - fica como
   kailleraclient.dll  -KailleraDll (padrao: x64\Release\kailleraclient.dll deste repo, compilada com build.bat
                                     NESTE branch - so ela tem o modo headless WECAMP_BROADCASTER)
   cores\pcsx_rearmed_libretro.dll  so com -Core
-  agent\agent.ps1, agent\instalar-agente.ps1, start-broadcast.cmd  so com -Agente (os scripts deste branch)
+  agent\agent.ps1, agent\instalar-agente.ps1, agent\autorizar-youtube.cmd, start-broadcast.cmd,
+  ffmpeg-jogo.cmd     so com -Agente (os scripts deste branch)
   midia\base2.png, base4.png, rotulo-1..4.png  sempre (as pecas do overlay dos nicks)
   BUILD.txt           refeito: versao, data, commits e MD5 dos arquivos trocados
 
@@ -92,6 +93,8 @@ if ($Agente) {
     }
     # O tamanho, a taxa e o preset da live (960x720, 4000k, ultrafast) ficam nele.
     $replace['start-broadcast.cmd'] = Assert-File (Join-Path $PSScriptRoot 'start-broadcast.cmd') 'start-broadcast.cmd'
+    # Para o video "Aguarde" antes do jogo sair (o agente usa se existir).
+    $replace['ffmpeg-jogo.cmd'] = Assert-File (Join-Path $PSScriptRoot 'ffmpeg-jogo.cmd') 'ffmpeg-jogo.cmd'
 }
 # As pecas do overlay dos nicks (agente 2026-12-09.2): sempre - sem o agente novo, nao fazem nada.
 foreach ($png in Get-ChildItem (Join-Path $PSScriptRoot 'midia') -Filter '*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(base[24]|rotulo-[1-4])\.png$' }) {
