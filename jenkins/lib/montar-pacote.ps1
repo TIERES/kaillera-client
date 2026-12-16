@@ -1,8 +1,9 @@
 <#
 Monta os zips de uma versao nova do RetroArch TIERES a partir do pacote completo publicado:
 
-  1. base = o pacote que o atualizador do site serve hoje (linha "pacote" de /updates/pacote/x64.txt),
-     baixado do archive.org e guardado em C:\Jenkins\cache\pacote-base;
+  1. base = o pacote que o atualizador do site serve hoje (linha "pacote" de /updates/pacote/x64.txt):
+     o <base>.zip completo que a Jenkins guardou em C:\Jenkins\cache\pacote-base quando publicou essa
+     versao (guardar-pacote.ps1, so o ultimo), extraido ali mesmo - nao baixa do archive.org;
   2. copia a base para a pasta da versao nova e troca retroarch.exe e kailleraclient.dll
      (o nucleo continua o da base);
   3. roda o pkg\tieres\empacotar.ps1 do fork (na mesma revisao do exe): light, completo e graficos;
@@ -70,19 +71,27 @@ $dirBase = Join-Path $Cache $base
 $pastaBase = Join-Path $dirBase $base
 $nomesBase = Join-Path $dirBase 'nomes.txt'
 if (-not (Test-Path (Join-Path $pastaBase 'retroarch.exe'))) {
-    if (Test-Path $Cache) { Get-ChildItem $Cache -Directory | Where-Object Name -ne $base | Remove-Item -Recurse -Force }
+    # A base e o completo que a propria Jenkins guardou no release que publicou essa versao
+    # (guardar-pacote.ps1, so o ultimo); nao baixa mais do archive.org (150 MB que caiam no meio).
+    # Na falta dele no cache, serve o completo que o build anterior deixou em <Saida>.
+    $zipBase = Join-Path $Cache "$base.zip"
+    $doBuild = Join-Path $Saida "$base.zip"
+    if (-not (Test-Path $zipBase) -and (Test-Path $doBuild)) {
+        New-Item -ItemType Directory -Force -Path $Cache | Out-Null
+        Copy-Item $doBuild $zipBase -Force
+        Write-Host "  completo do build anterior guardado em $zipBase"
+    }
+    if (-not (Test-Path $zipBase)) {
+        throw "a Jenkins nao tem o pacote completo $base.zip ($zipBase). Ele fica guardado pelo release que publica a versao; para repor, copie o $base.zip para $Cache"
+    }
+    try { $info = (Get-ArchiveArquivos)["$base.zip"] } catch { $info = $null; Write-Warning "nao consegui conferir o md5 com o archive.org: $_" }
+    $md5 = Get-Md5 $zipBase
+    if ($info -and $md5 -ne $info.md5) { throw "o $zipBase (md5 $md5) nao e o $base.zip publicado (md5 $($info.md5))" }
+    Write-Host ("  base: {0} ({1:N0} MB, md5 {2}{3})" -f $zipBase, ((Get-Item $zipBase).Length / 1MB), $md5, $(if ($info) { ', igual ao archive.org' } else { '' }))
     if (Test-Path $dirBase) { Remove-Item -Recurse -Force $dirBase }
     New-Item -ItemType Directory -Force -Path $dirBase | Out-Null
-    $lista = Get-ArchiveArquivos
-    $info = $lista["$base.zip"]
-    if (-not $info) { throw "o archive.org nao tem $base.zip" }
-    $zipBase = Join-Path $dirBase "$base.zip"
-    Write-Host ("  baixando {0}.zip ({1:N0} MB) do archive.org..." -f $base, ($info.size / 1MB))
-    Save-Url "https://archive.org/download/$Script:Item/$base.zip" $zipBase
-    if ((Get-Md5 $zipBase) -ne $info.md5) { throw "md5 do $base.zip baixado nao confere com o archive.org" }
     [IO.Compression.ZipFile]::ExtractToDirectory($zipBase, $dirBase)
     Save-Texto $nomesBase ((Get-ZipNomes $zipBase) -join "`n")
-    Remove-Item $zipBase
     if (-not (Test-Path (Join-Path $pastaBase 'retroarch.exe'))) { throw "o zip base nao tem $base\retroarch.exe" }
 } else {
     Write-Host "  (base ja estava em $dirBase)"

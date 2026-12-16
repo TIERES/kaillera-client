@@ -3,6 +3,7 @@
 //             Release; fork: commit do version.all + tag) - em branco, a seguinte se o master mudou
 //   completo: exe do fork (tag) + DLL do GitHub Release (tag) -> pacotes light/completo/graficos
 //             -> archive.org -> atualizador do site (o card da pagina inicial ja segue o pacote)
+//             -> o completo fica guardado na Jenkins (C:\Jenkins\cache\pacote-base, so o ultimo) como base do proximo
 //             -> NOVIDADES no card (se preenchido; em branco ficam as anteriores) -> deploy do wg-camp (main)
 //   so-dll:   DLL do GitHub Release -> atualizador -> deploy do wg-camp
 // Vai do inicio ao fim sem parar para perguntar; cada publicacao e simulada antes (e para o job se algo
@@ -132,6 +133,7 @@ pipeline {
                     powershell '''
                         $light = if ($env:MODO -eq 'completo') { $env:LIGHT } else { '' }
                         .\\jenkins\\lib\\publicar-atualizador.ps1 -Versao $env:TAG_DLL -Dlls saida\\dll -Light $light
+                        if ($env:MODO -eq 'completo') { .\\jenkins\\lib\\guardar-pacote.ps1 -Pacote saida\\pacote\\pacote.json }
                     '''
                 }
             }
