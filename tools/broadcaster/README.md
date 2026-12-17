@@ -117,6 +117,18 @@ Como funciona:
 - **Troca feita à mão:** só é desfeita pela próxima versão publicada.
 - **Tarefa agendada:** o `instalar-agente.ps1` novo não roda sozinho. Se a tarefa mudar, rode-o de novo.
 
+**Desligar e ligar sozinho** (2026-12-17): cada broadcaster tem o cadastro dele em `/admin/transmissoes`, em **Energia**.
+
+- **Desliga:** depois do tempo sem partidas (padrão 60 min), o site responde ao agente `"power": "shutdown"` e ele roda
+  `shutdown /s /t 60`. Aparece um aviso na tela, e `shutdown /a` cancela.
+- **Não desliga** durante transmissão, download de ISO, atualização, job da Jenkins (`jenkins_home` no `config.json`,
+  padrão `C:\Jenkins\home`), com RetroArch/ffmpeg abertos ou alguém conectado por SSH. O tempo só conta com nada disso.
+- **Liga:** quando entra uma partida na fila, o site manda o pacote mágico (Wake on LAN) à porta UDP do roteador, a cada
+  30 s por até 5 min, até o agente consultar o site. **Ligar agora**, na mesma página, faz o mesmo à mão.
+- **Precisa:** Wake on LAN ligado na BIOS e na placa de rede (com o PC desligado), cabo de rede e o redirecionamento UDP
+  no roteador.
+- **Desligado, a Jenkins deste PC também fica fora do ar.**
+
 **Atualização das ISOs:** a cada hora o agente consulta `GET /api/broadcaster/isos`.
 
 - ISO atualizada no cadastro (mesma referência, outro MD5): baixa a nova.

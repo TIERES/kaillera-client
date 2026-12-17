@@ -27,6 +27,10 @@
   (broadcaster/broadcaster-light.json, published by the Jenkins "broadcaster" job) and,
   with nothing on the air, swaps the files that changed - see Step-Update.
 
+  When the site says so (nothing to broadcast for a while - each broadcaster's setting in
+  /admin/transmissoes), it shuts this PC down; the site wakes it by Wake on LAN for the next
+  match. Never with something going on here - see Get-Busy.
+
   Usage:
     agent.ps1               run (the scheduled task does this)
     agent.ps1 -Authorize    once, in a desktop session with a browser logged in
@@ -39,7 +43,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.15'
+$AgentVersion = 'agent-2026.12.17'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -88,6 +92,7 @@ $GameFfmpeg = Join-Path $Root 'ffmpeg-jogo.cmd'
 $AutoUpdate = [bool](Get-Cfg 'auto_update' $true)
 $UpdateUrl = [string](Get-Cfg 'update_url' 'https://archive.org/download/one-two-iso/broadcaster/broadcaster-light.json')
 $UpdateMinutes = [double](Get-Cfg 'update_minutes' 30)
+$JenkinsHome = [string](Get-Cfg 'jenkins_home' 'C:\Jenkins\home')
 if (-not $ClientSecretPath) {
     # The newest one, if a new OAuth client was created later.
     $found = Get-ChildItem (Join-Path $Root 'assets') -Filter 'client_secret_*.json' -ErrorAction SilentlyContinue |
@@ -885,12 +890,60 @@ function Get-CpuPercent {
     }
 }
 
+# --- power ---------------------------------------------------------------------------
+# What must not be interrupted by a shutdown ('' = nothing). Reported to the site on every poll
+# ("ocupado"): the idle time there only counts with nothing here.
+function Get-Busy {
+    if (@($script:Jobs.Values | Where-Object { $_.state -in @('preparing', 'running', 'closing') }).Count) { return 'transmissao' }
+    if ($script:Download) { return 'baixando ISO' }
+    if ($script:Update) { return 'atualizando' }
+    if (Get-Process retroarch, ffmpeg -ErrorAction SilentlyContinue) { return 'RetroArch/ffmpeg' }
+    # A Jenkins build writes its log all along (builds\<n>\log), the waits included.
+    $limit = (Get-Date).AddMinutes(-15)
+    if (Test-Path -LiteralPath $JenkinsHome) {
+        foreach ($log in Get-ChildItem -Path (Join-Path $JenkinsHome 'jobs\*\builds\*\log') -ErrorAction SilentlyContinue) {
+            # (The file's own date: the folder listing may lag behind while it is open.)
+            if ([IO.File]::GetLastWriteTime($log.FullName) -gt $limit) { return 'Jenkins' }
+        }
+        # A long silent step (a compile, an upload): a process started by Jenkins (its java) is running.
+        $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name -ErrorAction SilentlyContinue)
+        $java = @($all | Where-Object { $_.Name -eq 'java.exe' } | ForEach-Object { $_.ProcessId })
+        if (@($all | Where-Object { $java -contains $_.ParentProcessId -and $_.Name -notin @('java.exe', 'conhost.exe') }).Count) { return 'Jenkins' }
+    }
+    if (Get-NetTCPConnection -LocalPort 22 -State Established -ErrorAction SilentlyContinue) { return 'acesso por SSH' }
+    return ''
+}
+
+$script:Busy = 'iniciando'
+$script:NextBusyCheck = [DateTime]::MinValue
+function Get-BusyCached {
+    if ((Get-Date) -ge $script:NextBusyCheck) {
+        # Not knowing = busy: better on for nothing than off in the middle of something.
+        try { $script:Busy = Get-Busy } catch { $script:Busy = 'verificacao falhou' }
+        $script:NextBusyCheck = (Get-Date).AddSeconds(30)
+    }
+    return $script:Busy
+}
+
+# True: Windows is shutting down (in 60 s, with a notice on the screen - "shutdown /a" cancels it).
+# A full shutdown (no /hybrid): Wake on LAN needs it.
+function Stop-Machine {
+    $script:NextBusyCheck = [DateTime]::MinValue
+    $busy = Get-BusyCached
+    if ($busy) { Write-Log "O site mandou desligar, mas ha algo em andamento ($busy): continua ligado."; return $false }
+    & shutdown.exe /s /t 60 /d p:0:0 /c 'WE Camp: sem partidas para transmitir. Desligando em 1 minuto (shutdown /a cancela).'
+    if ($LASTEXITCODE -ne 0) { Write-Log "O shutdown falhou (codigo $LASTEXITCODE)."; return $false }
+    Write-Log 'Sem partidas para transmitir: o site mandou desligar o PC (ele o liga de novo na proxima).'
+    return $true
+}
+
 function Get-Status {
     $cpu = Get-CpuPercent
     $yt = if (Test-Path $TokenPath) { 'autorizado' } else { 'nao autorizado' }
     $dl = if ($script:Download) { $script:Download.file } else { '' }
     return @{ cpu = $cpu; youtube = $yt; isos = $script:Index.Count; downloading = $dl; disk_free_gb = (Get-FreeGB);
-              waiting_isos = $script:Wanted.Count; pacote = $script:Package; atualizacao = $script:UpdateNote }
+              waiting_isos = $script:Wanted.Count; pacote = $script:Package; atualizacao = $script:UpdateNote;
+              desliga = $true; ocupado = (Get-BusyCached) }
 }
 
 # --- automatic update ------------------------------------------------------------------
@@ -1122,6 +1175,13 @@ while ($true) {
             if ($a.action -eq 'start') { Start-Job2 $a } elseif ($a.action -eq 'stop') { Stop-Job2 $a }
         }
         foreach ($job in @($script:Jobs.Values)) { if ($job.state -eq 'preparing') { Step-Job $job } }
+        if ($r.power -eq 'shutdown' -and (Stop-Machine)) {
+            # Stays here, quiet, until Windows ends it: leaving would let the scheduled task open another
+            # agent, which could take a match right before the PC goes off. Still on after 5 min
+            # ("shutdown /a"): back to work.
+            Start-Sleep -Seconds 300
+            Write-Log 'O PC continua ligado (desligamento cancelado?): voltando a consultar o site.'
+        }
         if (((Get-Date) - $lastSync).TotalMinutes -ge 60) {
             $lastSync = Get-Date
             Update-Index
