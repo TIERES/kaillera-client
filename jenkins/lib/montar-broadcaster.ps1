@@ -8,6 +8,8 @@ retroarch.exe e kailleraclient.dll; com -Agente, tambem os scripts do agente) e 
 O -Exe fica na pasta do fork (out\retroarch.exe): o BUILD.txt leva o commit do git dois niveis acima dele.
 Tambem gera o pacote light (WE-Camp-Broadcaster-<versao>-light.zip, so os arquivos que uma versao troca)
 e o manifesto broadcaster-light.json que o agente dos broadcasters le para se atualizar sozinho.
+A base e o ultimo zip publicado, guardado em C:\Jenkins\cache\broadcaster-base (guardar-broadcaster.ps1);
+so baixa do archive.org (que costuma cortar o download de 130 MB) se ele faltar ou nao for mais o atual.
 Resultado em <Saida>\broadcaster.json.
 #>
 param(
@@ -16,7 +18,8 @@ param(
     [Parameter(Mandatory)][string]$Dll,
     [Parameter(Mandatory)][string]$Saida,
     [string]$Versao,
-    [switch]$Agente
+    [switch]$Agente,
+    [string]$Cache = 'C:\Jenkins\cache\broadcaster-base'
 )
 . "$PSScriptRoot\Comum.ps1"
 
@@ -29,6 +32,21 @@ Write-Etapa 'atualizar-pacote.ps1 (branch do broadcaster)'
 $a = @{ RetroArch = (Resolve-Path $Exe).Path; KailleraDll = (Resolve-Path $Dll).Path; Saida = (Resolve-Path $Saida).Path }
 if ($Versao) { $a.Versao = $Versao }
 if ($Agente) { $a.Agente = $true }
+$base = Get-ChildItem $Cache -Filter '*.zip' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($base) {
+    # o md5 do broadcaster.zip que esta no ar (um pacote enviado pelo site nao passa por aqui)
+    $noAr = ''
+    try {
+        $meta = Invoke-RestMethod 'https://archive.org/metadata/one-two-iso/files' -TimeoutSec 60 -UseBasicParsing
+        $noAr = [string]($meta.result | Where-Object { $_.name -eq 'broadcaster/broadcaster.zip' } | Select-Object -First 1).md5
+    } catch { Write-Host "  aviso: nao consegui conferir a base no archive.org: $($_.Exception.Message)" }
+    if ($noAr -and (Get-Md5 $base.FullName) -ne $noAr) {
+        Write-Host "  a base guardada ($($base.Name)) nao e mais a do archive.org: baixando"
+    } else {
+        Write-Host "  base: $($base.FullName)"
+        $a.Base = $base.FullName
+    }
+}
 & $script @a 6>&1 | ForEach-Object { Write-Host "  $_" }
 
 $zip = Get-ChildItem $Saida -Filter 'WE-Camp-Broadcaster-*.zip' | Select-Object -First 1

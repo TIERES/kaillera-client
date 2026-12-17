@@ -103,6 +103,8 @@ pipeline {
                                  sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
                     powershell '.\\jenkins\\lib\\publicar-broadcaster.ps1 -Info saida\\broadcaster\\broadcaster.json'
                 }
+                // a base da proxima versao, sem baixar do archive.org
+                powershell '.\\jenkins\\lib\\guardar-broadcaster.ps1 -Info saida\\broadcaster\\broadcaster.json'
             }
         }
     }
