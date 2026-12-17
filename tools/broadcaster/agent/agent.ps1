@@ -914,15 +914,15 @@ function Get-Busy {
     return ''
 }
 
-$script:Busy = 'iniciando'
+$script:BusyWith = 'iniciando'
 $script:NextBusyCheck = [DateTime]::MinValue
 function Get-BusyCached {
     if ((Get-Date) -ge $script:NextBusyCheck) {
         # Not knowing = busy: better on for nothing than off in the middle of something.
-        try { $script:Busy = Get-Busy } catch { $script:Busy = 'verificacao falhou' }
+        try { $script:BusyWith = Get-Busy } catch { $script:BusyWith = 'verificacao falhou' }
         $script:NextBusyCheck = (Get-Date).AddSeconds(30)
     }
-    return $script:Busy
+    return $script:BusyWith
 }
 
 # True: Windows is shutting down (in 60 s, with a notice on the screen - "shutdown /a" cancels it).
