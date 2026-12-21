@@ -27,6 +27,13 @@
   (broadcaster/broadcaster-light.json, published by the Jenkins "broadcaster" job) and,
   with nothing on the air, swaps the files that changed - see Step-Update.
 
+  "Melhores momentos" (2026-12-21): RetroArch also keeps a local copy of what goes out and marks
+  each goal (WECAMP_STREAM_RECORD / WECAMP_HIGHLIGHT_MARKS, record_wecamp.c). When it quits, a
+  separate process (agent.ps1 -Highlights <job>-<start>, idle priority: never in the way of a live) cuts
+  every goal from $HighlightBefore s before it to the kickoff after it, joins them in one vertical
+  video (1080x1920, for TikTok / Instagram) and sends it to the site, which keeps it for 48 h on
+  the match's card. See Build-Highlights.
+
   When the site says so (nothing to broadcast for a while - each broadcaster's setting in
   /admin/transmissoes), it shuts this PC down; the site wakes it by Wake on LAN for the next
   match. Never with something going on here - see Get-Busy.
@@ -36,14 +43,15 @@
     agent.ps1 -Authorize    once, in a desktop session with a browser logged in
                             to the channel's Google account: YouTube consent
     agent.ps1 -Check        config, YouTube token/stream and the site, then exit
+    agent.ps1 -Highlights <job>-<start> the job's "melhores momentos" (the agent runs it when RetroArch quits)
 #>
-param([switch]$Authorize, [switch]$Check, [switch]$Once)
+param([switch]$Authorize, [switch]$Check, [switch]$Once, [string]$Highlights = '')
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.17'
+$AgentVersion = 'agent-2026.12.21'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -93,6 +101,13 @@ $AutoUpdate = [bool](Get-Cfg 'auto_update' $true)
 $UpdateUrl = [string](Get-Cfg 'update_url' 'https://archive.org/download/one-two-iso/broadcaster/broadcaster-light.json')
 $UpdateMinutes = [double](Get-Cfg 'update_minutes' 30)
 $JenkinsHome = [string](Get-Cfg 'jenkins_home' 'C:\Jenkins\home')
+# "Melhores momentos" (Walter, 2026-12-21): each goal from $HighlightBefore s before it to the
+# kickoff after it (+ $HighlightAfter s); without a kickoff seen, $HighlightMax s after the goal.
+$HighlightsOn = [bool](Get-Cfg 'highlights' $true)
+$HighlightBefore = [double](Get-Cfg 'highlight_before' 20)
+$HighlightAfter = [double](Get-Cfg 'highlight_after' 2)
+$HighlightMax = [double](Get-Cfg 'highlight_max' 60)
+$HighlightTries = 3   # a failed cut / upload is tried again (10 min later) this many times in all
 if (-not $ClientSecretPath) {
     # The newest one, if a new OAuth client was created later.
     $found = Get-ChildItem (Join-Path $Root 'assets') -Filter 'client_secret_*.json' -ErrorAction SilentlyContinue |
@@ -483,6 +498,275 @@ function New-JobOverlay($job) {
     }
 }
 
+# --- "melhores momentos": the goals of the match in one vertical video -------------------
+# RetroArch (record_wecamp.c) writes, besides the live, a local copy of what goes out - one MPEG-TS
+# per ffmpeg run, run\job-<key>-gravacao-<run>.ts - and a line per goal event in run\job-<key>-gols.txt
+# (key = <job id>-<start time>: a Reconectar brings the same job id back while the first part is still cut):
+#   gol <run> <t> <LOCAL> <VISITA> <phase> | reinicio <run> <t> | fim <run> <t>
+# t = seconds into that run's .ts. When RetroArch quits, agent.ps1 -Highlights <key> (a process of its
+# own, so the agent keeps polling, at idle priority, so a live never waits for it) cuts each goal from
+# $HighlightBefore s before it to its kickoff + $HighlightAfter s (goals closer than that become one
+# cut), puts each cut on a 1080x1920 canvas - the game in the middle over a blurred copy of itself,
+# the match and the score above, "GOL!" below (System.Drawing PNGs, so any nick shows right) -,
+# joins them and sends the MP4 to the site (POST /api/broadcaster/destaques/<id>). The local files
+# go away when it's done; an agent that starts with some left (it died, the PC went off) runs it again.
+$InvCulture = [Globalization.CultureInfo]::InvariantCulture
+function Format-Sec([double]$s) { return $s.ToString('0.000', $InvCulture) }
+
+function Get-HighlightPaths([string]$key) {
+    # key = <job id>-<start time> (New-HighlightKey).
+    return @{ key = $key; id = [int]($key -replace '-.*$', ''); record = Join-Path $RunDir "job-$key-gravacao"
+              marks = Join-Path $RunDir "job-$key-gols.txt"; meta = Join-Path $RunDir "job-$key-destaques.json"
+              pid = Join-Path $RunDir "job-$key-destaques.pid"; tries = Join-Path $RunDir "job-$key-destaques.tentativas"
+              work = Join-Path $RunDir "job-$key-destaques"; log = Join-Path $LogDir "destaques-job-$key.log" }
+}
+
+function New-HighlightKey([int]$id) { return '{0}-{1}' -f $id, (Get-Date -Format 'yyyyMMddHHmmss') }
+
+function Remove-HighlightFiles($hl) {
+    Get-ChildItem -LiteralPath $RunDir -Filter ((Split-Path $hl.record -Leaf) + '-*.ts') -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $hl.marks, $hl.meta, $hl.pid, $hl.tries -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $hl.work -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Get-HighlightProcess([string]$key) {
+    # The cut, if it is running (the PID in its file, and a PowerShell).
+    $pidFile = (Get-HighlightPaths $key).pid
+    if (-not (Test-Path -LiteralPath $pidFile)) { return $null }
+    $procId = [int]((Get-Content -LiteralPath $pidFile -Raw -ErrorAction SilentlyContinue) -replace '\D', '')
+    if (-not $procId) { return $null }
+    return Get-Process -Id $procId -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'powershell' }
+}
+
+function Test-HighlightsRunning([string]$key) { return [bool](Get-HighlightProcess $key) }
+
+function Test-HighlightDisk {
+    # A match is ~30 MB a minute (4000k): keep the ISOs' margin plus 3 GB.
+    try { return (Get-FreeGB) -gt $MinFreeGB + 3 } catch { return $false }
+}
+
+function Start-Highlights([string]$key) {
+    if (Test-HighlightsRunning $key) { return }
+    $hl = Get-HighlightPaths $key
+    try {
+        $p = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile',
+            '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Highlights', $key
+        Set-Content -LiteralPath $hl.pid -Value $p.Id -Encoding ASCII
+        try { $p.PriorityClass = 'Idle' } catch { }
+        Write-Log "Trabalho $($hl.id): melhores momentos sendo montados (processo $($p.Id), $key)."
+    } catch { Write-Log "Aviso: trabalho $($hl.id) sem os melhores momentos: $($_.Exception.Message)" }
+}
+
+function Resume-Highlights {
+    # Left by an agent that died, a PC that went off or a failed try (the upload: the site was
+    # unreachable): run again, 10 min after the last try. The site keeps them 48 h - older ones go.
+    # Not the one a running job is writing.
+    $writing = @($script:Jobs.Values | Where-Object { $_.state -in @('preparing', 'running') } | ForEach-Object { $_.hl.key })
+    foreach ($f in Get-ChildItem -LiteralPath $RunDir -Filter 'job-*-destaques.json' -ErrorAction SilentlyContinue) {
+        if ($f.Name -notmatch '^job-(\d+-\d{14})-destaques\.json$') { continue }
+        $key = $Matches[1]
+        if ($writing -contains $key -or (Test-HighlightsRunning $key)) { continue }
+        $hl = Get-HighlightPaths $key
+        if (((Get-Date) - $f.LastWriteTime).TotalHours -gt 48) { Remove-HighlightFiles $hl; continue }
+        $tries = Get-Item -LiteralPath $hl.tries -ErrorAction SilentlyContinue
+        if ($tries -and ((Get-Date) - $tries.LastWriteTime).TotalMinutes -lt 10) { continue }
+        Start-Highlights $key
+    }
+}
+
+function Get-HighlightCuts([string]$marksPath, [hashtable]$durations) {
+    # The marks -> the cuts: @{ run; start; end; goals = @(@{ t; score = @(L, V); side }) } in order.
+    $events = @()
+    foreach ($line in Get-Content -LiteralPath $marksPath -ErrorAction SilentlyContinue) {
+        $p = ($line.Trim() -split '\s+')
+        if ($p.Count -lt 3 -or $p[0] -notin 'gol', 'reinicio', 'fim') { continue }
+        $t = 0.0
+        if (-not [double]::TryParse($p[2], [Globalization.NumberStyles]::Float, $InvCulture, [ref]$t)) { continue }
+        $e = @{ kind = $p[0]; run = [int]$p[1]; t = $t }
+        if ($p[0] -eq 'gol' -and $p.Count -ge 5) { $e.score = @([int]$p[3], [int]$p[4]) }
+        $events += $e
+    }
+    $cuts = @(); $last = @(0, 0)
+    for ($i = 0; $i -lt $events.Count; $i++) {
+        $g = $events[$i]
+        if ($g.kind -ne 'gol') { continue }
+        $runLen = if ($durations.ContainsKey($g.run)) { $durations[$g.run] } else { $g.t + $HighlightMax }
+        $end = $g.t + $HighlightMax
+        $next = if ($i + 1 -lt $events.Count) { $events[$i + 1] } else { $null }
+        if ($next -and $next.run -eq $g.run) {
+            if ($next.kind -eq 'gol') { $end = [Math]::Min($end, $next.t) }
+            else { $end = [Math]::Min($end, $next.t + $HighlightAfter) }
+        }
+        $end = [Math]::Min($end, $runLen)
+        $start = [Math]::Max(0.0, $g.t - $HighlightBefore)
+        if ($end - $start -lt 1) { continue }
+        $score = if ($g.score) { $g.score } else { $last }
+        if ($score[0] -lt $last[0] -or $score[1] -lt $last[1]) { $last = @(0, 0) }   # a new match (Repeat)
+        $side =if ($score[0] -gt $last[0]) { 0 } elseif ($score[1] -gt $last[1]) { 1 } else { -1 }
+        $last = $score
+        $goal = @{ t = $g.t; score = $score; side = $side }
+        $prev = if ($cuts.Count) { $cuts[-1] } else { $null }
+        if ($prev -and $prev.run -eq $g.run -and $start -le $prev.end) {
+            # Two goals close together: one cut.
+            $prev.end = [Math]::Max($prev.end, $end); $prev.goals += $goal
+        } else { $cuts += @{ run = $g.run; start = $start; end = $end; goals = @($goal) } }
+    }
+    return , $cuts
+}
+
+function New-HighlightCaption {
+    # 1080x1920, transparent: what goes over each cut. Above the game (y < 555): "MELHORES MOMENTOS",
+    # the players, the context and the score; below it (y > 1365): "GOL!" (of the team) and the site.
+    param([Parameter(Mandatory)][string]$Path, $Meta, [int[]]$Score, [int]$Side)
+    $W = 1080; $H = 1920
+    $bmp = [Drawing.Bitmap]::new($W, $H, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $fmt = [Drawing.StringFormat]::new([Drawing.StringFormatFlags]::NoWrap)
+    $fmt.Alignment = [Drawing.StringAlignment]::Center; $fmt.LineAlignment = [Drawing.StringAlignment]::Center
+    $fmt.Trimming = [Drawing.StringTrimming]::EllipsisCharacter
+    $draw = {
+        param([string]$text, [string]$font, [double]$px, [Drawing.Color]$color, [int]$y, [int]$h, [double]$min = 0.55)
+        if (-not $text) { return }
+        $f = $null
+        for ($s = $px; $s -ge $px * $min; $s -= 2) {
+            if ($f) { $f.Dispose() }
+            $f = [Drawing.Font]::new($font, [single]$s, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
+            if ($g.MeasureString($text, $f, [Drawing.PointF]::new(0, 0), $fmt).Width -le $W - 120) { break }
+        }
+        $shadow = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(160, 0, 0, 0))
+        $brush = [Drawing.SolidBrush]::new($color)
+        try {
+            $g.DrawString($text, $f, $shadow, [Drawing.RectangleF]::new(63, $y + 4, $W - 120, $h), $fmt)
+            $g.DrawString($text, $f, $brush, [Drawing.RectangleF]::new(60, $y, $W - 120, $h), $fmt)
+        } finally { $f.Dispose(); $shadow.Dispose(); $brush.Dispose() }
+    }
+    try {
+        $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+        $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
+        $gold = [Drawing.Color]::FromArgb(255, 245, 197, 24)
+        $white = [Drawing.Color]::White
+        $grey = [Drawing.Color]::FromArgb(255, 205, 212, 224)
+        & $draw 'MELHORES MOMENTOS' 'Segoe UI Black' 46 $gold 60 70
+        & $draw ([string]$Meta.title) 'Segoe UI Semibold' 64 $white 140 90
+        & $draw ([string]$Meta.context) 'Segoe UI' 38 $grey 235 56
+        # Each side: its team, or (unknown team) its players, or LOCAL / VISITA.
+        $teams = @($Meta.teams); $nicks = @($Meta.players)
+        $t0 = if ($teams.Count -ge 1 -and $teams[0]) { [string]$teams[0] } elseif ($nicks.Count -ge 1 -and $nicks[0]) { [string]$nicks[0] } else { 'LOCAL' }
+        $t1 = if ($teams.Count -ge 2 -and $teams[1]) { [string]$teams[1] } elseif ($nicks.Count -ge 2 -and $nicks[1]) { [string]$nicks[1] } else { 'VISITA' }
+        $box = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(190, 12, 20, 34))
+        try { $g.FillRectangle($box, 40, 330, $W - 80, 170) } finally { $box.Dispose() }
+        & $draw ('{0}  {1} x {2}  {3}' -f $t0.ToUpper(), $Score[0], $Score[1], $t1.ToUpper()) 'Segoe UI Black' 62 $white 345 140 0.4
+        $who = if ($Side -eq 0) { $t0 } elseif ($Side -eq 1) { $t1 } else { '' }
+        & $draw 'GOL!' 'Segoe UI Black' 170 $gold 1400 210
+        if ($who) { & $draw $who.ToUpper() 'Segoe UI Black' 64 $white 1600 90 0.4 }
+        & $draw ([string]$Meta.site) 'Segoe UI Semibold' 40 $grey 1780 70
+        $bmp.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $g.Dispose(); $bmp.Dispose(); $fmt.Dispose() }
+}
+
+function Send-Highlights($hl, [string]$video, $info) {
+    # The MP4 (or, when it failed, the error) to the site; curl.exe resumes nothing, so a few tries.
+    $url = "$Server/api/broadcaster/destaques/$($hl.id)"
+    $metaPath = Join-Path $hl.work 'envio.json'
+    ($info | ConvertTo-Json -Depth 6 -Compress) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+    $a = @('-sS', '--fail-with-body', '--retry', '5', '--retry-delay', '30', '--retry-all-errors', '--max-time', '7200',
+        '-H', "`"Authorization: Bearer $($Config.token)`"", '-F', "`"meta=<$metaPath`"")
+    if ($video) { $a += @('-F', "`"video=@$video;type=video/mp4`"") }
+    $a += "`"$url`""
+    $out = Join-Path $hl.work 'envio.txt'
+    $p = Start-Process -FilePath 'curl.exe' -ArgumentList $a -PassThru -WindowStyle Hidden -RedirectStandardOutput $out
+    $null = $p.Handle
+    $p.WaitForExit()
+    if ($p.ExitCode -ne 0) { throw "o envio ao site falhou (curl $($p.ExitCode)): $((Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue))" }
+}
+
+function Build-Highlights([string]$key) {
+    # agent.ps1 -Highlights <key>: the cuts, the video, the upload (see the section's comment).
+    $hl = Get-HighlightPaths $key
+    $id = $hl.id
+    $script:LogFile = $hl.log
+    $meta = if (Test-Path -LiteralPath $hl.meta) { Get-Content -LiteralPath $hl.meta -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+    $tries = 1 + [int]("0" + ((Get-Content -LiteralPath $hl.tries -Raw -ErrorAction SilentlyContinue) -replace '\D', ''))
+    Set-Content -LiteralPath $hl.tries -Value $tries -Encoding ASCII
+    $done = $false
+    try {
+        New-Item -ItemType Directory -Force $hl.work | Out-Null
+        if (-not (Test-Path -LiteralPath $hl.marks)) { Write-Log "Trabalho ${id}: nenhum gol marcado."; $done = $true; return }
+        # Each run's length (ffprobe): a cut never goes past it.
+        $durations = @{}
+        foreach ($ts in Get-ChildItem -LiteralPath $RunDir -Filter ((Split-Path $hl.record -Leaf) + '-*.ts') -ErrorAction SilentlyContinue) {
+            if ($ts.Name -notmatch '-(\d+)\.ts$') { continue }
+            $ErrorActionPreference = 'Continue'
+            $d = (& $FfprobeExe -v error -show_entries format=duration -of csv=p=0 $ts.FullName 2>$null | Select-Object -First 1)
+            $ErrorActionPreference = 'Stop'
+            $len = 0.0
+            if ([double]::TryParse("$d".Trim(), [Globalization.NumberStyles]::Float, $InvCulture, [ref]$len)) { $durations[[int]$Matches[1]] = $len }
+        }
+        # (Get-HighlightCuts returns the list as one object: filtered after, not in its pipeline.)
+        $all = Get-HighlightCuts $hl.marks $durations
+        $cuts = @($all | Where-Object { $durations.ContainsKey($_.run) })
+        if ($all.Count -gt $cuts.Count) { Write-Log "Trabalho ${id}: $($all.Count - $cuts.Count) corte(s) sem a gravacao do ffmpeg." }
+        if (-not $cuts.Count) { Write-Log "Trabalho ${id}: nenhum gol na gravacao."; $done = $true; return }
+        $goals = @($cuts | ForEach-Object { $_.goals }).Count
+        Write-Log ("Trabalho ${id}: {0} gol(s) em {1} corte(s)." -f $goals, $cuts.Count)
+
+        # One ffmpeg: every cut (input seek: exact, the TS has its headers at each keyframe) and its caption.
+        $inputs = @(); $filter = @(); $n = $cuts.Count; $total = 0.0
+        for ($i = 0; $i -lt $n; $i++) {
+            $c = $cuts[$i]; $dur = $c.end - $c.start; $total += $dur
+            $last = $c.goals[-1]
+            $cap = Join-Path $hl.work "legenda-$i.png"
+            New-HighlightCaption -Path $cap -Meta $meta -Score $last.score -Side $last.side
+            $inputs += @('-ss', (Format-Sec $c.start), '-t', (Format-Sec $dur), '-i', "`"$($hl.record)-$($c.run).ts`"")
+            $fadeOut = Format-Sec ([Math]::Max(0, $dur - 0.3))
+            $filter += ("[{0}:v]setpts=PTS-STARTPTS,fps=30,split[a{0}][b{0}];" +
+                "[a{0}]scale=1080:810:flags=bicubic,setsar=1[g{0}];" +
+                "[b{0}]scale=360:270,boxblur=8:2,scale=2560:1920,crop=1080:1920,eq=brightness=-0.22:saturation=0.75,setsar=1[bg{0}];" +
+                "[bg{0}][g{0}]overlay=0:555[c{0}];[c{0}][{1}:v]overlay=0:0,fade=t=in:st=0:d=0.3,fade=t=out:st={2}:d=0.3,format=yuv420p[v{0}];" +
+                "[{0}:a]asetpts=PTS-STARTPTS,aresample=44100,afade=t=in:st=0:d=0.3,afade=t=out:st={2}:d=0.3[s{0}]") -f $i, ($n + $i), $fadeOut
+        }
+        for ($i = 0; $i -lt $n; $i++) {
+            $inputs += @('-loop', '1', '-framerate', '30', '-t', (Format-Sec ($cuts[$i].end - $cuts[$i].start)), '-i', "`"$(Join-Path $hl.work "legenda-$i.png")`"")
+        }
+        $filter += ((0..($n - 1) | ForEach-Object { "[v$_][s$_]" }) -join '') + "concat=n=${n}:v=1:a=1[v][a]"
+        $filterPath = Join-Path $hl.work 'filtro.txt'
+        [IO.File]::WriteAllText($filterPath, ($filter -join ";`n"), [Text.UTF8Encoding]::new($false))
+        $video = Join-Path $hl.work "melhores-momentos-$id.mp4"
+        $a = @('-y', '-hide_banner', '-nostdin', '-loglevel', 'warning') + $inputs + @('-/filter_complex', "`"$filterPath`"",
+            '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-maxrate', '4M', '-bufsize', '8M',
+            '-pix_fmt', 'yuv420p', '-r', '30', '-g', '60', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+            '-movflags', '+faststart', "`"$video`"")
+        $ffLog = Join-Path $hl.work 'ffmpeg.log'
+        $started = Get-Date
+        $p = Start-Process -FilePath $FfmpegExe -ArgumentList $a -PassThru -NoNewWindow -RedirectStandardError $ffLog
+        $null = $p.Handle
+        try { $p.PriorityClass = 'Idle' } catch { }
+        if (-not $p.WaitForExit(3 * 3600 * 1000)) { try { $p.Kill() } catch { }; throw 'a montagem passou de 3 h' }
+        if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $video)) {
+            throw "o ffmpeg falhou ($($p.ExitCode)): $((Get-Content -LiteralPath $ffLog -Tail 5 -ErrorAction SilentlyContinue) -join ' | ')"
+        }
+        $size = (Get-Item -LiteralPath $video).Length
+        Write-Log ("Trabalho ${id}: video pronto em {0:0} s ({1:0.0} MB, {2:0} s); enviando ao site." -f ((Get-Date) - $started).TotalSeconds, ($size / 1MB), $total)
+        Send-Highlights $hl $video @{ goals = $goals; duration = [Math]::Round($total, 1); cuts = $cuts.Count }
+        Write-Log "Trabalho ${id}: melhores momentos enviados ao site."
+        $done = $true
+    } catch {
+        $err = $_.Exception.Message
+        $last = $tries -ge $HighlightTries
+        Write-Log ("Trabalho ${id}: os melhores momentos falharam (tentativa {0} de {1}): {2}" -f $tries, $HighlightTries, $err)
+        if ($last) {
+            try { Send-Highlights $hl $null @{ error = $err.Substring(0, [Math]::Min(500, $err.Length)) } }
+            catch { Write-Log "Trabalho ${id}: nem o erro chegou ao site: $($_.Exception.Message)" }
+            $done = $true
+        }
+    } finally {
+        # Done (or out of tries): everything goes. Otherwise the agent tries again (Resume-Highlights).
+        if ($done) { Remove-HighlightFiles $hl }
+        else { Remove-Item -LiteralPath $hl.pid -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 # --- ISOs -------------------------------------------------------------------------
 $IndexPath = Join-Path $StateDir 'isos.json'
 $DownloadDir = Join-Path $GamesDir '.baixando'
@@ -664,6 +948,9 @@ function Start-Job2($a) {
     $job.intro_pidfile = Join-Path $RunDir "job-$id.intro"
     $job.log = Join-Path $LogDir "retroarch-job-$id.log"
     Remove-Item -LiteralPath $job.control, $job.intro_pidfile -Force -ErrorAction SilentlyContinue
+    # "Melhores momentos": the local copy (<base>-<ffmpeg run>.ts) and the goals' marks, named by the
+    # job and its start (a Reconectar brings the same job back while the first part is still cut).
+    $job.hl = Get-HighlightPaths (New-HighlightKey $id)
     Remove-Item -LiteralPath (Join-Path $RunDir "job-$id-overlay"), (Join-Path $RunDir "job-$id-overlay.png") -Recurse -Force -ErrorAction SilentlyContinue
     if ($null -ne $a.stop_frame) {
         # Reprise (partida encerrada): o fim ja vem no inicio.
@@ -708,6 +995,13 @@ function Step-Job($job) {
             $env:WECAMP_STREAM_SIZE = $StreamSize   # the same size as the videos around the game
             $job.overlay = New-JobOverlay $job       # the players' nicks over the game
             if ($job.overlay) { $env:WECAMP_STREAM_OVERLAY = $job.overlay }
+            # "Melhores momentos": the local copy and the goals' marks (an older retroarch.exe ignores them).
+            $job.hl_on = $HighlightsOn -and $job.info.highlight -and (Test-HighlightDisk)
+            if ($job.hl_on) {
+                $env:WECAMP_STREAM_RECORD = $job.hl.record
+                $env:WECAMP_HIGHLIGHT_MARKS = $job.hl.marks
+                Save-Json $job.info.highlight $job.hl.meta
+            }
             if ($useWrapper) {
                 $env:WECAMP_FFMPEG = $GameFfmpeg
                 $env:WECAMP_FFMPEG_REAL = $FfmpegExe
@@ -719,7 +1013,8 @@ function Step-Job($job) {
                     -ArgumentList '/c', 'start-broadcast.cmd', $job.info.session_id, "`"$rel`"", $job.rtmp
             } finally {
                 Remove-Item Env:WECAMP_BROADCAST_FROM_FRAME, Env:WECAMP_BROADCAST_CHECKPOINT, Env:WECAMP_CONTROL_FILE, Env:WECAMP_LOG_NAME, Env:WECAMP_STREAM_SIZE, Env:WECAMP_FFMPEG,
-                    Env:WECAMP_FFMPEG_REAL, Env:WECAMP_INTRO_PIDFILE, Env:WECAMP_STREAM_OVERLAY -ErrorAction SilentlyContinue
+                    Env:WECAMP_FFMPEG_REAL, Env:WECAMP_INTRO_PIDFILE, Env:WECAMP_STREAM_OVERLAY, Env:WECAMP_STREAM_RECORD,
+                    Env:WECAMP_HIGHLIGHT_MARKS -ErrorAction SilentlyContinue
             }
             $job.state = 'running'; $job.started = Get-Date
             Write-Log "Trabalho $($job.id): broadcaster iniciado (a partir do quadro $($job.info.start_frame)$(if ($checkpoint) { ', pelo state save do host' })$(if ($job.overlay) { ', com os nicks no video' }))."
@@ -756,6 +1051,7 @@ function Step-Job($job) {
         if ($job.proc.HasExited) {
             Stop-Intro $job
             if ($job.overlay) { Remove-Item -LiteralPath $job.overlay -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($job.hl_on) { Start-Highlights $job.hl.key }
             $tail = Get-LogTail $job.log
             $final = 'ended'
             if ($tail -notmatch 'stream finished|session ended|reached stop frame') {
@@ -898,6 +1194,11 @@ function Get-Busy {
     if ($script:Download) { return 'baixando ISO' }
     if ($script:Update) { return 'atualizando' }
     if (Get-Process retroarch, ffmpeg -ErrorAction SilentlyContinue) { return 'RetroArch/ffmpeg' }
+    # "Melhores momentos" being cut or sent (curl), or waiting for another try.
+    foreach ($f in Get-ChildItem -LiteralPath $RunDir -Filter 'job-*-destaques.pid' -ErrorAction SilentlyContinue) {
+        if ($f.Name -match '^job-(\d+-\d{14})-destaques\.pid$' -and (Test-HighlightsRunning $Matches[1])) { return 'melhores momentos' }
+    }
+    if (Get-ChildItem -LiteralPath $RunDir -Filter 'job-*-destaques.tentativas' -ErrorAction SilentlyContinue) { return 'melhores momentos' }
     # A Jenkins build writes its log all along (builds\<n>\log), the waits included.
     $limit = (Get-Date).AddMinutes(-15)
     if (Test-Path -LiteralPath $JenkinsHome) {
@@ -1113,6 +1414,7 @@ function Step-Update {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 if ($Authorize) { Start-Authorization; exit 0 }
+if ($Highlights) { Build-Highlights $Highlights; exit 0 }
 
 Load-Index
 Update-Index
@@ -1147,6 +1449,7 @@ foreach ($name in 'aguarde', 'fim', 'interrompida') {
     try { $null = Get-Clip $name } catch { Write-Log "Aviso: video $name - $($_.Exception.Message)" }
 }
 $lastSync = [DateTime]::MinValue
+$lastHighlights = [DateTime]::MinValue
 $pollSeconds = 5
 # Updated agent.ps1 or config.json: exit when idle - the scheduled task starts it again
 # (every 5 min), with the new code/config.
@@ -1181,6 +1484,10 @@ while ($true) {
             # ("shutdown /a"): back to work.
             Start-Sleep -Seconds 300
             Write-Log 'O PC continua ligado (desligamento cancelado?): voltando a consultar o site.'
+        }
+        if ($HighlightsOn -and ((Get-Date) - $lastHighlights).TotalMinutes -ge 5) {
+            $lastHighlights = Get-Date
+            Resume-Highlights
         }
         if (((Get-Date) - $lastSync).TotalMinutes -ge 60) {
             $lastSync = Get-Date
