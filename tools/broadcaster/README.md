@@ -277,7 +277,8 @@ Instagram. O site guarda o vídeo por 48 h e mostra ao administrador, no card do
 | `kailleraclient.dll` | este repositório: `build.bat`, depois `x64\Release\kailleraclient.dll` (define `WECAMP_BROADCASTER`) |
 | `retroarch.cfg`, `start-broadcast.cmd`, `ffmpeg-jogo.cmd` | esta pasta |
 | `midia\` | a miniatura e os três vídeos (veja **Vídeos e miniatura**); `midia\cache\` é do agente |
-| `cores\pcsx_rearmed_libretro.dll`, `info\pcsx_rearmed_libretro.info` | o pacote do RetroArch TIERES |
+| `cores\pcsx_rearmed_libretro.dll` | o pacote do RetroArch TIERES |
+| `info\pcsx_rearmed_libretro.info` | esta pasta (`info\`). Sem ele o RetroArch não sabe que o core é o "PCSX ReARMed", a DLL não acha `PCSX ReARMed: <ISO>` e o broadcaster sai em 120 s ("did not start in time"). O `atualizar-pacote.ps1` põe ele e o `retroarch.cfg` em todo pacote (o de 2026.12.22 veio sem) |
 | `system\SCPH-1001.BIN` | BIOS |
 | `config\PCSX-ReARMed\PCSX-ReARMed.opt` | opções do core. O fork força as de sincronia. |
 | `games\<ISO>` | a ISO da sala, com o **mesmo nome de arquivo** que os jogadores usam (`PCSX ReARMed: <arquivo>` é o nome do jogo no Kaillera) |

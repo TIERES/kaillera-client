@@ -16,7 +16,17 @@ Arquivos trocados (o resto do zip - agente, FFmpeg, videos, runtimes - fica como
   agent\agent.ps1, agent\instalar-agente.ps1, agent\autorizar-youtube.cmd, start-broadcast.cmd,
   ffmpeg-jogo.cmd     so com -Agente (os scripts deste branch)
   midia\base2.png, base4.png, rotulo-1..4.png  sempre (as pecas do overlay dos nicks)
+  retroarch.cfg       sempre (o deste branch: headless, avanco rapido sem limite, info\)
+  info\pcsx_rearmed_libretro.info  sempre: sem ele o RetroArch nao sabe que o core e o
+                      "PCSX ReARMed", a DLL nao acha "PCSX ReARMed: <ISO>" na lista de jogos e
+                      abre um seletor de arquivo invisivel (o broadcaster sai em 120 s, "did not
+                      start in time"). Faltava no pacote de 2026.12.22: so o notebook antigo,
+                      montado a mao, tinha.
   BUILD.txt           refeito: versao, data, commits e MD5 dos arquivos trocados
+O agente nunca troca retroarch.cfg nem info\ (nao estao no pacote light): estes dois valem
+para as maquinas novas instaladas com o zip.
+No fim, confere se o zip tem o que uma maquina nova precisa (exe, DLL, core, .info, cfg,
+ffmpeg, scripts do agente) e recusa o pacote se faltar algo.
 
 Uso (PowerShell):
   .\tools\broadcaster\atualizar-pacote.ps1
@@ -99,6 +109,16 @@ if ($Agente) {
 # As pecas do overlay dos nicks (agente 2026-12-09.2): sempre - sem o agente novo, nao fazem nada.
 foreach ($png in Get-ChildItem (Join-Path $PSScriptRoot 'midia') -Filter '*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(base[24]|rotulo-[1-4])\.png$' }) {
     $replace["midia/$($png.Name)"] = $png.FullName
+}
+# Uma maquina nova so funciona com estes dois (o pacote de 2026.12.22 tinha um cfg reduzido e
+# nenhum .info): sempre os deste branch.
+$replace['retroarch.cfg'] = Assert-File (Join-Path $PSScriptRoot 'retroarch.cfg') 'retroarch.cfg'
+$replace['info/pcsx_rearmed_libretro.info'] = Assert-File (Join-Path $PSScriptRoot 'info\pcsx_rearmed_libretro.info') 'info\pcsx_rearmed_libretro.info'
+foreach ($linha in 'libretro_info_path = ":\info"', 'fastforward_ratio = "0.0"', 'content_history_path = ":\content_history.lpl"') {
+    if (-not (Select-String -LiteralPath $replace['retroarch.cfg'] -SimpleMatch $linha -Quiet)) { throw "retroarch.cfg sem a linha: $linha" }
+}
+if (-not (Select-String -LiteralPath $replace['info/pcsx_rearmed_libretro.info'] -SimpleMatch '(PCSX ReARMed)' -Quiet)) {
+    throw 'info\pcsx_rearmed_libretro.info sem o display_name "... (PCSX ReARMed)": e ele que da o "PCSX ReARMed:" dos jogos no Kaillera.'
 }
 
 # --- Versao -------------------------------------------------------------------------
@@ -184,6 +204,21 @@ try {
             }
         } finally {
             $target.Dispose()
+        }
+
+        # O que uma maquina nova precisa para transmitir (INSTALAR.md): sem um deles, nao sai.
+        $check = [IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            $names = @{}
+            foreach ($e in $check.Entries) { $names[$e.FullName] = $true }
+            $faltam = @('retroarch.exe', 'SDL2.dll', 'kailleraclient.dll', 'retroarch.cfg', 'start-broadcast.cmd',
+                        'ffmpeg-jogo.cmd', 'cores/pcsx_rearmed_libretro.dll', 'info/pcsx_rearmed_libretro.info',
+                        'ffmpeg/ffmpeg.exe', 'agent/agent.ps1', 'agent/instalar-agente.ps1',
+                        'agent/autorizar-youtube.cmd', 'agent/config.example.json') |
+                      Where-Object { -not $names.ContainsKey($prefix + $_) }
+            if ($faltam) { throw "O pacote ficou sem: $($faltam -join ', ')" }
+        } finally {
+            $check.Dispose()
         }
     } finally {
         $source.Dispose()
