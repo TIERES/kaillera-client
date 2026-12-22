@@ -237,7 +237,10 @@ Instagram. O site guarda o vídeo por 48 h e mostra ao administrador, no card do
   jogo a cada quadro (`kailleraSyncMatchScore`, os 5 jogos base) e escreve uma linha por evento,
   com o tempo dentro do `.ts`:
   - `gol <run> <t> <LOCAL> <VISITA> <fase>`: a soma do placar subiu (os pênaltis da disputa não
-    mexem no placar, então ficam de fora);
+    mexem no placar);
+  - `penaltis <run> <t> <LOCAL> <VISITA>`: começou a disputa de pênaltis (fase 4), com o placar da
+    partida; o fim dela é um `fim` (o juiz encerra: estado 10, depois de ter sido outro na disputa);
+  - `pen <run> <t> <LOCAL> <VISITA>`: um gol na disputa, com o placar dela (a legenda vai somando);
   - `reinicio <run> <t>`: a bola voltou a rolar (estado 1) depois de parar: a saída de bola;
   - `fim <run> <t>`: o período acabou (estado 10), ou 1 s sem partida na memória, antes da saída.
   Conferido no harness com a função C de verdade, numa partida real do BR 2012: 5 gols e 5
@@ -245,9 +248,15 @@ Instagram. O site guarda o vídeo por 48 h e mostra ao administrador, no card do
 - **Corte:** quando o RetroArch sai, o agente abre `agent.ps1 -Highlights <chave>`, um processo
   separado com prioridade ociosa (nunca atrapalha uma live). Cada gol vai de `highlight_before`
   (20 s) antes até a saída de bola + `highlight_after` (2 s). Sem saída de bola, vai até
-  `highlight_max` (60 s) depois do gol. Gols próximos viram um corte só.
+  `highlight_max` (60 s) depois do gol. Gols próximos viram um corte só. A disputa de pênaltis
+  (desde 2026-12-22) é um corte só, do começo ao fim dela + `highlight_after`: no máximo os
+  últimos `highlight_pk_max` (300 s).
 - **Montagem:** o jogo em 1080x810 no meio, sobre uma cópia desfocada dele mesmo. Em cima:
-  "MELHORES MOMENTOS", os jogadores, o contexto e o placar. Embaixo: "GOL!", o time e o site.
+  "MELHORES MOMENTOS", os jogadores, o contexto e o placar. Embaixo: "GOL!", o time, quem fez o
+  gol (ou o gol contra, ou o pênalti) e a assistência - do site (`GET
+  /api/broadcaster/destaques/<id>/gols`, os gols da RAM como o card mostra) - e o site; na disputa,
+  "PÊNALTIS" e o placar dela, que muda a cada gol da disputa (uma legenda por placar, com o
+  `enable` do overlay; sem as marcas `pen`, só "PÊNALTIS").
   As legendas são PNGs do System.Drawing (qualquer nick sai certo). Saída: H.264 CRF 23, AAC,
   MP4 com `faststart`.
 - **Envio:** `POST /api/broadcaster/destaques/<id>` (o token do agente), com o MP4 e o JSON

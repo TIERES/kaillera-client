@@ -107,6 +107,7 @@ $HighlightsOn = [bool](Get-Cfg 'highlights' $true)
 $HighlightBefore = [double](Get-Cfg 'highlight_before' 20)
 $HighlightAfter = [double](Get-Cfg 'highlight_after' 2)
 $HighlightMax = [double](Get-Cfg 'highlight_max' 60)
+$HighlightPkMax = [double](Get-Cfg 'highlight_pk_max' 300)   # the penalty shootout's cut: its last N s at most
 $HighlightTries = 3   # a failed cut / upload is tried again (10 min later) this many times in all
 if (-not $ClientSecretPath) {
     # The newest one, if a new OAuth client was created later.
@@ -605,20 +606,43 @@ function Resume-Highlights {
 }
 
 function Get-HighlightCuts([string]$marksPath, [hashtable]$durations) {
-    # The marks -> the cuts: @{ run; start; end; goals = @(@{ t; score = @(L, V); side }) } in order.
+    # The marks -> the cuts: @{ run; start; end; goals = @(@{ t; score = @(L, V); side }) } in order;
+    # the penalty shootout (a "penaltis" mark to the "fim" after it, its goals "pen" marks in between):
+    # @{ run; start; end; pk = $true; score; pens0 = the shootout's score at the start (@() = unknown);
+    # steps = @(@{ at = seconds into the cut; pens = @(L, V) }) }.
     $events = @()
     foreach ($line in Get-Content -LiteralPath $marksPath -ErrorAction SilentlyContinue) {
         $p = ($line.Trim() -split '\s+')
-        if ($p.Count -lt 3 -or $p[0] -notin 'gol', 'reinicio', 'fim') { continue }
+        if ($p.Count -lt 3 -or $p[0] -notin 'gol', 'reinicio', 'fim', 'penaltis', 'pen') { continue }
         $t = 0.0
         if (-not [double]::TryParse($p[2], [Globalization.NumberStyles]::Float, $InvCulture, [ref]$t)) { continue }
         $e = @{ kind = $p[0]; run = [int]$p[1]; t = $t }
-        if ($p[0] -eq 'gol' -and $p.Count -ge 5) { $e.score = @([int]$p[3], [int]$p[4]) }
+        if ($p[0] -in 'gol', 'penaltis', 'pen' -and $p.Count -ge 5) { $e.score = @([int]$p[3], [int]$p[4]) }
         $events += $e
     }
     $cuts = @(); $last = @(0, 0)
     for ($i = 0; $i -lt $events.Count; $i++) {
         $g = $events[$i]
+        if ($g.kind -eq 'penaltis') {
+            # The whole shootout, one cut: to its end (or the run's), its last $HighlightPkMax s at most.
+            $runLen = if ($durations.ContainsKey($g.run)) { $durations[$g.run] } else { $g.t + $HighlightPkMax }
+            $kicks = @(); $j = $i + 1
+            while ($j -lt $events.Count -and $events[$j].run -eq $g.run -and $events[$j].kind -eq 'pen') { $kicks += $events[$j]; $j++ }
+            $next = if ($j -lt $events.Count) { $events[$j] } else { $null }
+            $end = if ($next -and $next.run -eq $g.run) { [Math]::Min($next.t + $HighlightAfter, $runLen) } else { $runLen }
+            $start = [Math]::Max([Math]::Max(0.0, $g.t - 1), $end - $HighlightPkMax)
+            $pkScore = if ($g.score) { $g.score } else { $last }
+            # The caption's shootout score, goal by goal (no "pen" marks: the engine doesn't say - none).
+            $pens0 = if ($kicks.Count) { @(0, 0) } else { @() }
+            $steps = @()
+            foreach ($k in $kicks) {
+                if (-not $k.score) { continue }
+                if ($k.t -le $start) { $pens0 = $k.score } else { $steps += @{ at = $k.t - $start; pens = $k.score } }
+            }
+            if ($end - $start -ge 5) { $cuts += @{ run = $g.run; start = $start; end = $end; pk = $true; score = $pkScore; goals = @(); pens0 = $pens0; steps = $steps } }
+            $i = $j - 1
+            continue
+        }
         if ($g.kind -ne 'gol') { continue }
         $runLen = if ($durations.ContainsKey($g.run)) { $durations[$g.run] } else { $g.t + $HighlightMax }
         $end = $g.t + $HighlightMax
@@ -636,7 +660,7 @@ function Get-HighlightCuts([string]$marksPath, [hashtable]$durations) {
         $last = $score
         $goal = @{ t = $g.t; score = $score; side = $side }
         $prev = if ($cuts.Count) { $cuts[-1] } else { $null }
-        if ($prev -and $prev.run -eq $g.run -and $start -le $prev.end) {
+        if ($prev -and -not $prev.pk -and $prev.run -eq $g.run -and $start -le $prev.end) {
             # Two goals close together: one cut.
             $prev.end = [Math]::Max($prev.end, $end); $prev.goals += $goal
         } else { $cuts += @{ run = $g.run; start = $start; end = $end; goals = @($goal) } }
@@ -644,11 +668,29 @@ function Get-HighlightCuts([string]$marksPath, [hashtable]$durations) {
     return , $cuts
 }
 
+function Get-CaptionChain([int]$i, $caps) {
+    # The captions over cut $i ([c$i]): one, or one after another (each from its .from s on). Ends
+    # with the label the fades go after: "[...]".
+    $cur = "c$i"; $out = ''
+    for ($j = 0; $j -lt $caps.Count; $j++) {
+        $en = ''
+        if ($caps.Count -gt 1) {
+            $from = Format-Sec $caps[$j].from
+            $en = if ($j + 1 -lt $caps.Count) { ":enable='gte(t,{0})*lt(t,{1})'" -f $from, (Format-Sec $caps[$j + 1].from) } else { ":enable='gte(t,$from)'" }
+        }
+        $out += "[$cur][$($caps[$j].idx):v]overlay=0:0$en[o${i}_$j];"
+        $cur = "o${i}_$j"
+    }
+    return $out + "[$cur]"
+}
+
 function New-HighlightCaption {
     # 1080x1920, transparent: what goes over each cut. Above the game (y < 555): "MELHORES MOMENTOS",
     # the players, the context and the score; below it (y > 1365): "GOL!" (of the team), who scored
     # (or the own goal) and the assist, when the site knows them, and the site.
-    param([Parameter(Mandatory)][string]$Path, $Meta, [int[]]$Score, [int]$Side, [string]$Scorer = '', [string]$Assist = '')
+    # The penalty shootout (-Shootout): "PENALTIS" and, when the site knows it, the shootout's score.
+    param([Parameter(Mandatory)][string]$Path, $Meta, [int[]]$Score, [int]$Side, [string]$Scorer = '', [string]$Assist = '',
+        [switch]$Shootout, $Pens = $null)
     $W = 1080; $H = 1920
     $bmp = [Drawing.Bitmap]::new($W, $H, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [Drawing.Graphics]::FromImage($bmp)
@@ -688,7 +730,13 @@ function New-HighlightCaption {
         try { $g.FillRectangle($box, 40, 330, $W - 80, 170) } finally { $box.Dispose() }
         & $draw ('{0}  {1} x {2}  {3}' -f $t0.ToUpper(), $Score[0], $Score[1], $t1.ToUpper()) 'Segoe UI Black' 62 $white 345 140 0.4
         $who = if ($Side -eq 0) { $t0 } elseif ($Side -eq 1) { $t1 } else { '' }
-        if ($Scorer) {
+        if ($Shootout) {
+            $pk = 'P' + [char]0xCA + 'NALTIS'   # (this file is ASCII: PowerShell 5.1 reads it as ANSI)
+            & $draw $pk 'Segoe UI Black' 150 $gold 1385 190
+            $p = @($Pens)
+            if ($p.Count -eq 2) { & $draw ('{0}  {1} x {2}  {3}' -f $t0.ToUpper(), $p[0], $p[1], $t1.ToUpper()) 'Segoe UI Black' 60 $white 1590 90 0.4 }
+            & $draw ([string]$Meta.site) 'Segoe UI Semibold' 40 $grey 1780 70
+        } elseif ($Scorer) {
             # GOL!, the team, the scorer and the assist: a little smaller, to fit.
             & $draw 'GOL!' 'Segoe UI Black' 140 $gold 1380 170
             if ($who) { & $draw $who.ToUpper() 'Segoe UI Black' 56 $white 1545 76 0.4 }
@@ -748,7 +796,7 @@ function Build-Highlights([string]$key) {
         if ($all.Count -gt $cuts.Count) { Write-Log "Trabalho ${id}: $($all.Count - $cuts.Count) corte(s) sem a gravacao do ffmpeg." }
         if (-not $cuts.Count) { Write-Log "Trabalho ${id}: nenhum gol na gravacao."; $done = $true; return }
         $goals = @($cuts | ForEach-Object { $_.goals }).Count
-        Write-Log ("Trabalho ${id}: {0} gol(s) em {1} corte(s)." -f $goals, $cuts.Count)
+        Write-Log ("Trabalho ${id}: {0} gol(s) em {1} corte(s){2}." -f $goals, $cuts.Count, $(if (@($cuts | Where-Object { $_.pk }).Count) { ', com os penaltis' } else { '' }))
 
         # Who scored each goal (and the assist, or the own goal): the site has it from the game's RAM.
         # The n-th goal of a side is that side's n-th scorer. Without it, the caption is just "GOL!".
@@ -757,28 +805,44 @@ function Build-Highlights([string]$key) {
         catch { Write-Log "Trabalho ${id}: sem os autores dos gols: $($_.Exception.Message)" }
 
         # One ffmpeg: every cut (input seek: exact, the TS has its headers at each keyframe) and its caption.
-        $inputs = @(); $filter = @(); $n = $cuts.Count; $total = 0.0
+        # The shootout's cut: one caption per score of it, each over its stretch (overlay's enable);
+        # those extra captions are inputs after the cuts' own ones.
+        $inputs = @(); $filter = @(); $n = $cuts.Count; $total = 0.0; $more = @()
         for ($i = 0; $i -lt $n; $i++) {
             $c = $cuts[$i]; $dur = $c.end - $c.start; $total += $dur
-            $last = $c.goals[-1]
             $cap = Join-Path $hl.work "legenda-$i.png"
+            $caps = @(@{ idx = $n + $i; from = 0.0 })
+            if ($c.pk) {
+                New-HighlightCaption -Path $cap -Meta $meta -Score $c.score -Side -1 -Shootout -Pens $c.pens0
+                $k = 0
+                foreach ($st in $c.steps) {
+                    $k++
+                    $capK = Join-Path $hl.work "legenda-$i-$k.png"
+                    New-HighlightCaption -Path $capK -Meta $meta -Score $c.score -Side -1 -Shootout -Pens $st.pens
+                    $caps += @{ idx = 2 * $n + $more.Count; from = $st.at }
+                    $more += @{ path = $capK; dur = $dur }
+                }
+            } else {
+            $last = $c.goals[-1]
             $scorer = ''; $assist = ''
             if ($sides -and $last.side -ge 0 -and $sides.Count -gt $last.side) {
                 $list = @($sides[$last.side]); $n0 = $last.score[$last.side] - 1
                 if ($n0 -ge 0 -and $n0 -lt $list.Count -and $list[$n0]) { $scorer = [string]$list[$n0].scorer; $assist = [string]$list[$n0].assist }
             }
             New-HighlightCaption -Path $cap -Meta $meta -Score $last.score -Side $last.side -Scorer $scorer -Assist $assist
+            }
             $inputs += @('-ss', (Format-Sec $c.start), '-t', (Format-Sec $dur), '-i', "`"$($hl.record)-$($c.run).ts`"")
             $fadeOut = Format-Sec ([Math]::Max(0, $dur - 0.3))
             $filter += ("[{0}:v]setpts=PTS-STARTPTS,fps=30,split[a{0}][b{0}];" +
                 "[a{0}]scale=1080:810:flags=bicubic,setsar=1[g{0}];" +
                 "[b{0}]scale=360:270,boxblur=8:2,scale=2560:1920,crop=1080:1920,eq=brightness=-0.22:saturation=0.75,setsar=1[bg{0}];" +
-                "[bg{0}][g{0}]overlay=0:555[c{0}];[c{0}][{1}:v]overlay=0:0,fade=t=in:st=0:d=0.3,fade=t=out:st={2}:d=0.3,format=yuv420p[v{0}];" +
-                "[{0}:a]asetpts=PTS-STARTPTS,aresample=44100,afade=t=in:st=0:d=0.3,afade=t=out:st={2}:d=0.3[s{0}]") -f $i, ($n + $i), $fadeOut
+                "[bg{0}][g{0}]overlay=0:555[c{0}];{1}fade=t=in:st=0:d=0.3,fade=t=out:st={2}:d=0.3,format=yuv420p[v{0}];" +
+                "[{0}:a]asetpts=PTS-STARTPTS,aresample=44100,afade=t=in:st=0:d=0.3,afade=t=out:st={2}:d=0.3[s{0}]") -f $i, (Get-CaptionChain $i $caps), $fadeOut
         }
         for ($i = 0; $i -lt $n; $i++) {
             $inputs += @('-loop', '1', '-framerate', '30', '-t', (Format-Sec ($cuts[$i].end - $cuts[$i].start)), '-i', "`"$(Join-Path $hl.work "legenda-$i.png")`"")
         }
+        foreach ($m in $more) { $inputs += @('-loop', '1', '-framerate', '30', '-t', (Format-Sec $m.dur), '-i', "`"$($m.path)`"") }
         $filter += ((0..($n - 1) | ForEach-Object { "[v$_][s$_]" }) -join '') + "concat=n=${n}:v=1:a=1[v][a]"
         $filterPath = Join-Path $hl.work 'filtro.txt'
         [IO.File]::WriteAllText($filterPath, ($filter -join ";`n"), [Text.UTF8Encoding]::new($false))
