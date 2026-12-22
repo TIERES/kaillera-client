@@ -51,7 +51,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.21'
+$AgentVersion = 'agent-2026.12.22'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -274,14 +274,43 @@ function Get-FreeStream {
     return $free
 }
 
+function Remove-StaleBroadcasts([string]$streamId) {
+    # A live left "ready" on this stream takes the next data sent to it (YouTube auto-starts the
+    # oldest live bound to a stream), and the new one never starts - then each following live on
+    # the stream gets the previous one's match. It happens when a bind fails on our side but goes
+    # through on YouTube's (an HTTP 503). Lives of this machine's running jobs are kept.
+    $mine = @($script:Jobs.Values | ForEach-Object { $_.youtube_id } | Where-Object { $_ })
+    try {
+        $r = Invoke-YouTube 'GET' '/liveBroadcasts?part=id,status,contentDetails&broadcastStatus=upcoming&broadcastType=all&maxResults=50'
+        foreach ($b in @($r.items)) {
+            if ($b.contentDetails.boundStreamId -ne $streamId -or $mine -contains $b.id) { continue }
+            if ($b.status.lifeCycleStatus -notin 'created', 'ready') { continue }
+            Invoke-YouTube 'DELETE' "/liveBroadcasts?id=$($b.id)" | Out-Null
+            Write-Log "Live $($b.id) esquecida no stream $streamId apagada do YouTube."
+        }
+    } catch { Write-Log "Aviso: nao consegui conferir as lives prontas do stream ${streamId}: $($_.Exception.Message)" }
+}
+
 function New-Broadcast($job) {
     $stream = Get-FreeStream
+    Remove-StaleBroadcasts $stream.id
     $b = Invoke-YouTube 'POST' '/liveBroadcasts?part=snippet,status,contentDetails' @{
         snippet = @{ title = $job.title; description = $job.description; scheduledStartTime = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
         status = @{ privacyStatus = $job.privacy; selfDeclaredMadeForKids = $false }
         contentDetails = @{ enableAutoStart = $true; enableAutoStop = $true; enableDvr = $true; recordFromStart = $true
             latencyPreference = 'normal'; monitorStream = @{ enableMonitorStream = $false } } }
-    Invoke-YouTube 'POST' "/liveBroadcasts/bind?part=id&id=$($b.id)&streamId=$($stream.id)" | Out-Null
+    # The bind: an HTTP 5xx is tried again (binding twice is harmless); failing for good, the new
+    # live is deleted - left behind, it would take the stream's next data (Remove-StaleBroadcasts).
+    for ($try = 1; ; $try++) {
+        try { Invoke-YouTube 'POST' "/liveBroadcasts/bind?part=id&id=$($b.id)&streamId=$($stream.id)" | Out-Null; break }
+        catch {
+            $why = $_.Exception.Message
+            if ($try -lt 3 -and $why -match 'HTTP 5\d\d') { Write-Log "Aviso: ligar a live $($b.id) ao stream falhou ($try): tentando de novo."; Start-Sleep -Seconds (3 * $try); continue }
+            try { Invoke-YouTube 'DELETE' "/liveBroadcasts?id=$($b.id)" | Out-Null; Write-Log "Live $($b.id) apagada: nao consegui liga-la ao stream." }
+            catch { Write-Log "Aviso: nao consegui apagar a live $($b.id): $($_.Exception.Message)" }
+            throw $why
+        }
+    }
     return [pscustomobject]@{ id = $b.id; url = "https://www.youtube.com/watch?v=$($b.id)"; stream_id = $stream.id
         rtmp = ($stream.address.TrimEnd('/') + '/' + $stream.key) }
 }
@@ -617,8 +646,9 @@ function Get-HighlightCuts([string]$marksPath, [hashtable]$durations) {
 
 function New-HighlightCaption {
     # 1080x1920, transparent: what goes over each cut. Above the game (y < 555): "MELHORES MOMENTOS",
-    # the players, the context and the score; below it (y > 1365): "GOL!" (of the team) and the site.
-    param([Parameter(Mandatory)][string]$Path, $Meta, [int[]]$Score, [int]$Side)
+    # the players, the context and the score; below it (y > 1365): "GOL!" (of the team), who scored
+    # (or the own goal) and the assist, when the site knows them, and the site.
+    param([Parameter(Mandatory)][string]$Path, $Meta, [int[]]$Score, [int]$Side, [string]$Scorer = '', [string]$Assist = '')
     $W = 1080; $H = 1920
     $bmp = [Drawing.Bitmap]::new($W, $H, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [Drawing.Graphics]::FromImage($bmp)
@@ -658,9 +688,18 @@ function New-HighlightCaption {
         try { $g.FillRectangle($box, 40, 330, $W - 80, 170) } finally { $box.Dispose() }
         & $draw ('{0}  {1} x {2}  {3}' -f $t0.ToUpper(), $Score[0], $Score[1], $t1.ToUpper()) 'Segoe UI Black' 62 $white 345 140 0.4
         $who = if ($Side -eq 0) { $t0 } elseif ($Side -eq 1) { $t1 } else { '' }
-        & $draw 'GOL!' 'Segoe UI Black' 170 $gold 1400 210
-        if ($who) { & $draw $who.ToUpper() 'Segoe UI Black' 64 $white 1600 90 0.4 }
-        & $draw ([string]$Meta.site) 'Segoe UI Semibold' 40 $grey 1780 70
+        if ($Scorer) {
+            # GOL!, the team, the scorer and the assist: a little smaller, to fit.
+            & $draw 'GOL!' 'Segoe UI Black' 140 $gold 1380 170
+            if ($who) { & $draw $who.ToUpper() 'Segoe UI Black' 56 $white 1545 76 0.4 }
+            & $draw $Scorer 'Segoe UI Semibold' 54 $gold 1625 74 0.45
+            & $draw $Assist 'Segoe UI' 40 $grey 1700 60 0.5
+            & $draw ([string]$Meta.site) 'Segoe UI Semibold' 36 $grey 1800 60
+        } else {
+            & $draw 'GOL!' 'Segoe UI Black' 170 $gold 1400 210
+            if ($who) { & $draw $who.ToUpper() 'Segoe UI Black' 64 $white 1600 90 0.4 }
+            & $draw ([string]$Meta.site) 'Segoe UI Semibold' 40 $grey 1780 70
+        }
         $bmp.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
     } finally { $g.Dispose(); $bmp.Dispose(); $fmt.Dispose() }
 }
@@ -711,13 +750,24 @@ function Build-Highlights([string]$key) {
         $goals = @($cuts | ForEach-Object { $_.goals }).Count
         Write-Log ("Trabalho ${id}: {0} gol(s) em {1} corte(s)." -f $goals, $cuts.Count)
 
+        # Who scored each goal (and the assist, or the own goal): the site has it from the game's RAM.
+        # The n-th goal of a side is that side's n-th scorer. Without it, the caption is just "GOL!".
+        $sides = $null
+        try { $sides = @((Invoke-Site 'GET' "/api/broadcaster/destaques/$id/gols").sides) }
+        catch { Write-Log "Trabalho ${id}: sem os autores dos gols: $($_.Exception.Message)" }
+
         # One ffmpeg: every cut (input seek: exact, the TS has its headers at each keyframe) and its caption.
         $inputs = @(); $filter = @(); $n = $cuts.Count; $total = 0.0
         for ($i = 0; $i -lt $n; $i++) {
             $c = $cuts[$i]; $dur = $c.end - $c.start; $total += $dur
             $last = $c.goals[-1]
             $cap = Join-Path $hl.work "legenda-$i.png"
-            New-HighlightCaption -Path $cap -Meta $meta -Score $last.score -Side $last.side
+            $scorer = ''; $assist = ''
+            if ($sides -and $last.side -ge 0 -and $sides.Count -gt $last.side) {
+                $list = @($sides[$last.side]); $n0 = $last.score[$last.side] - 1
+                if ($n0 -ge 0 -and $n0 -lt $list.Count -and $list[$n0]) { $scorer = [string]$list[$n0].scorer; $assist = [string]$list[$n0].assist }
+            }
+            New-HighlightCaption -Path $cap -Meta $meta -Score $last.score -Side $last.side -Scorer $scorer -Assist $assist
             $inputs += @('-ss', (Format-Sec $c.start), '-t', (Format-Sec $dur), '-i', "`"$($hl.record)-$($c.run).ts`"")
             $fadeOut = Format-Sec ([Math]::Max(0, $dur - 0.3))
             $filter += ("[{0}:v]setpts=PTS-STARTPTS,fps=30,split[a{0}][b{0}];" +
