@@ -261,13 +261,20 @@ Instagram. O site guarda o vídeo por 48 h e mostra ao administrador, no card do
   `enable` do overlay; sem as marcas `pen`, só "PÊNALTIS").
   As legendas são PNGs do System.Drawing (qualquer nick sai certo). Saída: H.264 CRF 23, AAC,
   MP4 com `faststart`.
+- **Abertura** (desde 2026-12-22): o vídeo começa numa imagem parada (`abertura.png`, sem som),
+  que se funde (`xfade` de 0,6 s) com o primeiro gol, para o primeiro quadro (a capa no Instagram)
+  não ser preto. Mostra a logo do WE Camp (`/static/images/logo/weCamp.png` do site, baixada
+  uma vez para `midia\logo-wecamp.png`; sem ela, o texto "WE CAMP"), "MELHORES MOMENTOS", os
+  jogadores, o contexto e o "PLACAR FINAL" com os times. Com pênaltis, também "PÊNALTIS a x b"
+  e quem venceu. O placar final vem do site (`score` na resposta dos gols); sem ele, do último
+  corte. `highlight_intro` (2.5 s; 1 ou menos desliga a abertura).
 - **Envio:** `POST /api/broadcaster/destaques/<id>` (o token do agente), com o MP4 e o JSON
   `{goals, duration, cuts}`. Se falhar, o agente tenta de novo 10 min depois (3 tentativas no
   total); na última, manda o erro, que aparece no card ("Melhores momentos: falhou").
 - **A chave** é `<trabalho>-<início>`: um Reconectar traz o mesmo trabalho de volta enquanto a
   primeira parte ainda é cortada. No site, o vídeo mais novo da partida substitui o anterior.
 - **Não desliga** enquanto corta, envia ou espera outra tentativa (`Get-Busy`: "melhores momentos").
-- **Ajustes no `config.json`:** `highlights` (true), `highlight_before`, `highlight_after`,
+- **Ajustes no `config.json`:** `highlights` (true), `highlight_before`, `highlight_after`, `highlight_intro`,
   `highlight_max`. Precisa de 3 GB livres além do `min_free_gb` (~30 MB por minuto de partida).
 
 ## Pasta na máquina (`C:\broadcaster`)

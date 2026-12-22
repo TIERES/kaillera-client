@@ -51,7 +51,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.29-2'
+$AgentVersion = 'agent-2026.12.31'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -109,6 +109,7 @@ $HighlightsOn = [bool](Get-Cfg 'highlights' $true)
 $HighlightBefore = [double](Get-Cfg 'highlight_before' 20)
 $HighlightAfter = [double](Get-Cfg 'highlight_after' 2)
 $HighlightMax = [double](Get-Cfg 'highlight_max' 60)
+$HighlightIntro = [double](Get-Cfg 'highlight_intro' 2.5)    # the cover (logo, teams, final score): s on screen, 0 = none
 $HighlightPkMax = [double](Get-Cfg 'highlight_pk_max' 300)   # the penalty shootout's cut: its last N s at most
 $HighlightSeek = 5.0   # s read before each cut: at least one keyframe (every 2 s) before its start
 $HighlightTries = 3   # a failed cut / upload is tried again (10 min later) this many times in all
@@ -687,20 +688,9 @@ function Get-CaptionChain([int]$i, $caps) {
     return $out + "[$cur]"
 }
 
-function New-HighlightCaption {
-    # 1080x1920, transparent: what goes over each cut. Above the game (y < 555): "MELHORES MOMENTOS",
-    # the players, the context and the score; below it (y > 1365): "GOL!" (of the team), who scored
-    # (or the own goal) and the assist, when the site knows them, and the site.
-    # The penalty shootout (-Shootout): "PENALTIS" and, when the site knows it, the shootout's score.
-    param([Parameter(Mandatory)][string]$Path, $Meta, [int[]]$Score, [int]$Side, [string]$Scorer = '', [string]$Assist = '',
-        [switch]$Shootout, $Pens = $null)
-    $W = 1080; $H = 1920
-    $bmp = [Drawing.Bitmap]::new($W, $H, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [Drawing.Graphics]::FromImage($bmp)
-    $fmt = [Drawing.StringFormat]::new([Drawing.StringFormatFlags]::NoWrap)
-    $fmt.Alignment = [Drawing.StringAlignment]::Center; $fmt.LineAlignment = [Drawing.StringAlignment]::Center
-    $fmt.Trimming = [Drawing.StringTrimming]::EllipsisCharacter
-    $draw = {
+function New-TextDrawer($g, $fmt, [int]$W) {
+    # & $draw text font px color y h [min]: centered, shrunk (down to px*min) to fit, with a shadow.
+    return {
         param([string]$text, [string]$font, [double]$px, [Drawing.Color]$color, [int]$y, [int]$h, [double]$min = 0.55)
         if (-not $text) { return }
         $f = $null
@@ -715,7 +705,31 @@ function New-HighlightCaption {
             $g.DrawString($text, $f, $shadow, [Drawing.RectangleF]::new(63, $y + 4, $W - 120, $h), $fmt)
             $g.DrawString($text, $f, $brush, [Drawing.RectangleF]::new(60, $y, $W - 120, $h), $fmt)
         } finally { $f.Dispose(); $shadow.Dispose(); $brush.Dispose() }
-    }
+    }.GetNewClosure()
+}
+
+function Get-SideNames($Meta) {
+    # Each side: its team, or (unknown team) its players, or LOCAL / VISITA.
+    $teams = @($Meta.teams); $nicks = @($Meta.players)
+    $t0 = if ($teams.Count -ge 1 -and $teams[0]) { [string]$teams[0] } elseif ($nicks.Count -ge 1 -and $nicks[0]) { [string]$nicks[0] } else { 'LOCAL' }
+    $t1 = if ($teams.Count -ge 2 -and $teams[1]) { [string]$teams[1] } elseif ($nicks.Count -ge 2 -and $nicks[1]) { [string]$nicks[1] } else { 'VISITA' }
+    return @($t0, $t1)
+}
+
+function New-HighlightCaption {
+    # 1080x1920, transparent: what goes over each cut. Above the game (y < 555): "MELHORES MOMENTOS",
+    # the players, the context and the score; below it (y > 1365): "GOL!" (of the team), who scored
+    # (or the own goal) and the assist, when the site knows them, and the site.
+    # The penalty shootout (-Shootout): "PENALTIS" and, when the site knows it, the shootout's score.
+    param([Parameter(Mandatory)][string]$Path, $Meta, [int[]]$Score, [int]$Side, [string]$Scorer = '', [string]$Assist = '',
+        [switch]$Shootout, $Pens = $null)
+    $W = 1080; $H = 1920
+    $bmp = [Drawing.Bitmap]::new($W, $H, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $fmt = [Drawing.StringFormat]::new([Drawing.StringFormatFlags]::NoWrap)
+    $fmt.Alignment = [Drawing.StringAlignment]::Center; $fmt.LineAlignment = [Drawing.StringAlignment]::Center
+    $fmt.Trimming = [Drawing.StringTrimming]::EllipsisCharacter
+    $draw = New-TextDrawer $g $fmt $W
     try {
         $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
         $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
@@ -725,10 +739,7 @@ function New-HighlightCaption {
         & $draw 'MELHORES MOMENTOS' 'Segoe UI Black' 46 $gold 60 70
         & $draw ([string]$Meta.title) 'Segoe UI Semibold' 64 $white 140 90
         & $draw ([string]$Meta.context) 'Segoe UI' 38 $grey 235 56
-        # Each side: its team, or (unknown team) its players, or LOCAL / VISITA.
-        $teams = @($Meta.teams); $nicks = @($Meta.players)
-        $t0 = if ($teams.Count -ge 1 -and $teams[0]) { [string]$teams[0] } elseif ($nicks.Count -ge 1 -and $nicks[0]) { [string]$nicks[0] } else { 'LOCAL' }
-        $t1 = if ($teams.Count -ge 2 -and $teams[1]) { [string]$teams[1] } elseif ($nicks.Count -ge 2 -and $nicks[1]) { [string]$nicks[1] } else { 'VISITA' }
+        $t0, $t1 = Get-SideNames $Meta
         $box = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(190, 12, 20, 34))
         try { $g.FillRectangle($box, 40, 330, $W - 80, 170) } finally { $box.Dispose() }
         & $draw ('{0}  {1} x {2}  {3}' -f $t0.ToUpper(), $Score[0], $Score[1], $t1.ToUpper()) 'Segoe UI Black' 62 $white 345 140 0.4
@@ -753,6 +764,81 @@ function New-HighlightCaption {
         }
         $bmp.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
     } finally { $g.Dispose(); $bmp.Dispose(); $fmt.Dispose() }
+}
+
+function Get-HighlightLogo {
+    # The WE Camp logo for the cover (the site's, kept in midia\logo-wecamp.png); $null without it.
+    $path = Join-Path $MediaDir 'logo-wecamp.png'
+    if (-not (Test-Path -LiteralPath $path)) {
+        try {
+            New-Item -ItemType Directory -Force $MediaDir | Out-Null
+            $wc = [Net.WebClient]::new()
+            try { $wc.DownloadFile("$Server/static/images/logo/weCamp.png", "$path.part") } finally { $wc.Dispose() }
+            Move-Item -LiteralPath "$path.part" -Destination $path -Force
+        } catch {
+            Remove-Item -LiteralPath "$path.part" -Force -ErrorAction SilentlyContinue
+            Write-Log "Sem a logo do WE Camp para a abertura: $($_.Exception.Message)"
+            return $null
+        }
+    }
+    return $path
+}
+
+function New-HighlightCover {
+    # 1080x1920, opaque: the video's first image (and the cover on Instagram): the WE Camp logo,
+    # the players, the context, the teams and the final score - and the penalty shootout's, if any.
+    param([Parameter(Mandatory)][string]$Path, $Meta, [int[]]$Score, $Pens = $null, [string]$Logo = '')
+    $W = 1080; $H = 1920
+    $bmp = [Drawing.Bitmap]::new($W, $H, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $fmt = [Drawing.StringFormat]::new([Drawing.StringFormatFlags]::NoWrap)
+    $fmt.Alignment = [Drawing.StringAlignment]::Center; $fmt.LineAlignment = [Drawing.StringAlignment]::Center
+    $fmt.Trimming = [Drawing.StringTrimming]::EllipsisCharacter
+    $draw = New-TextDrawer $g $fmt $W
+    $img = $null
+    try {
+        $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+        $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
+        $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        # The background: the logo's own (its corner), so the logo has no edge.
+        $bg = [Drawing.Color]::FromArgb(255, 9, 14, 30)
+        if ($Logo -and (Test-Path -LiteralPath $Logo)) {
+            try { $img = [Drawing.Bitmap]::new($Logo); $bg = $img.GetPixel(4, 4) } catch { $img = $null }
+        }
+        $g.Clear($bg)
+        if ($img) {
+            # The shield (the middle of the 3:2 logo), 880 px wide.
+            $sw = [Math]::Min($img.Width, [int]($img.Height * 1.125)); $sx = [int](($img.Width - $sw) / 2)
+            $dh = [int](880 * $img.Height / $sw)
+            $g.DrawImage($img, [Drawing.Rectangle]::new(100, 90, 880, $dh), [Drawing.Rectangle]::new($sx, 0, $sw, $img.Height), [Drawing.GraphicsUnit]::Pixel)
+        } else {
+            & $draw 'WE CAMP' 'Segoe UI Black' 150 ([Drawing.Color]::FromArgb(255, 24, 240, 140)) 350 220
+        }
+        $gold = [Drawing.Color]::FromArgb(255, 245, 197, 24)
+        $white = [Drawing.Color]::White
+        $grey = [Drawing.Color]::FromArgb(255, 205, 212, 224)
+        & $draw 'MELHORES MOMENTOS' 'Segoe UI Black' 58 $gold 905 80
+        & $draw ([string]$Meta.title) 'Segoe UI Semibold' 74 $white 990 100
+        & $draw ([string]$Meta.context) 'Segoe UI' 40 $grey 1090 60
+        $t0, $t1 = Get-SideNames $Meta
+        $box = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(255, 18, 30, 52))
+        $line = [Drawing.Pen]::new([Drawing.Color]::FromArgb(255, 24, 240, 140), 4)
+        # One team per line (long names stay big), the score between them.
+        try { $g.FillRectangle($box, 40, 1170, $W - 80, 400); $g.DrawRectangle($line, 40, 1170, $W - 80, 400) }
+        finally { $box.Dispose(); $line.Dispose() }
+        & $draw 'PLACAR FINAL' 'Segoe UI Semibold' 36 $grey 1185 56
+        & $draw $t0.ToUpper() 'Segoe UI Black' 64 $white 1245 86 0.5
+        & $draw ('{0} x {1}' -f $Score[0], $Score[1]) 'Segoe UI Black' 120 $white 1325 150
+        & $draw $t1.ToUpper() 'Segoe UI Black' 64 $white 1470 86 0.5
+        $p = @($Pens)
+        if ($p.Count -eq 2) {
+            & $draw ('P' + [char]0xCA + 'NALTIS  {0} x {1}' -f $p[0], $p[1]) 'Segoe UI Black' 70 $gold 1595 96
+            $winner = if ($p[0] -gt $p[1]) { $t0 } elseif ($p[1] -gt $p[0]) { $t1 } else { '' }
+            if ($winner) { & $draw ($winner.ToUpper() + ' VENCE NOS P' + [char]0xCA + 'NALTIS') 'Segoe UI Semibold' 44 $white 1690 66 0.45 }
+        }
+        & $draw ([string]$Meta.site) 'Segoe UI Semibold' 40 $grey 1810 64
+        $bmp.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
+    } finally { if ($img) { $img.Dispose() }; $g.Dispose(); $bmp.Dispose(); $fmt.Dispose() }
 }
 
 function Send-Highlights($hl, [string]$video, $info) {
@@ -803,9 +889,25 @@ function Build-Highlights([string]$key) {
 
         # Who scored each goal (and the assist, or the own goal): the site has it from the game's RAM.
         # The n-th goal of a side is that side's n-th scorer. Without it, the caption is just "GOL!".
-        $sides = $null
-        try { $sides = @((Invoke-Site 'GET' "/api/broadcaster/destaques/$id/gols").sides) }
+        $sides = $null; $site = $null
+        try { $site = Invoke-Site 'GET' "/api/broadcaster/destaques/$id/gols"; $sides = @($site.sides) }
         catch { Write-Log "Trabalho ${id}: sem os autores dos gols: $($_.Exception.Message)" }
+
+        # The cover, before the first cut (and crossfading into it): the final score - the site's, or
+        # the last cut's - and the shootout's (the site's, or the last of its marks).
+        $intro = $null
+        if ($HighlightIntro -gt 1) {   # (more than the crossfade)
+            $lastCut = $cuts[-1]
+            $final = if ($site -and @($site.score).Count -eq 2) { @([int]$site.score[0], [int]$site.score[1]) }
+                elseif ($lastCut.pk) { $lastCut.score } else { $lastCut.goals[-1].score }
+            $pkCut = @($cuts | Where-Object { $_.pk }) | Select-Object -Last 1
+            $pens = if ($site -and @($site.pens).Count -eq 2) { @([int]$site.pens[0], [int]$site.pens[1]) }
+                elseif ($pkCut -and @($pkCut.steps).Count) { @($pkCut.steps)[-1].pens } else { $null }
+            $intro = Join-Path $hl.work 'abertura.png'
+            try { New-HighlightCover -Path $intro -Meta $meta -Score $final -Pens $pens -Logo (Get-HighlightLogo) }
+            catch { Write-Log "Trabalho ${id}: sem a abertura: $($_.Exception.Message)"; $intro = $null }
+        }
+        $xf = 0.6   # the crossfade from the cover into the first cut
 
         # One ffmpeg: every cut and its caption. The input seek starts $HighlightSeek s early and the filters
         # trim both streams at the same instant of the same clock: the TS has a keyframe every 2 s, so a seek
@@ -840,17 +942,32 @@ function Build-Highlights([string]$key) {
             $pre = [Math]::Min($HighlightSeek, $c.start)
             $inputs += @('-ss', (Format-Sec ($c.start - $pre)), '-t', (Format-Sec ($pre + $dur)), '-i', "`"$($hl.record)-$($c.run).ts`"")
             $fadeOut = Format-Sec ([Math]::Max(0, $dur - 0.3))
+            # The first cut comes from the cover (crossfade), not from black.
+            $fadeIn = if ($i -eq 0 -and $intro) { '' } else { 'fade=t=in:st=0:d=0.3,' }
+            $afadeIn = if ($i -eq 0 -and $intro) { '' } else { 'afade=t=in:st=0:d=0.3,' }
             $filter += ("[{0}:v]trim=start={3}:end={4},setpts=PTS-{3}/TB,fps=30:start_time=0,split[a{0}][b{0}];" +
                 "[a{0}]scale=1080:810:flags=bicubic,setsar=1[g{0}];" +
                 "[b{0}]scale=360:270,boxblur=8:2,scale=2560:1920,crop=1080:1920,eq=brightness=-0.22:saturation=0.75,setsar=1[bg{0}];" +
-                "[bg{0}][g{0}]overlay=0:555[c{0}];{1}fade=t=in:st=0:d=0.3,fade=t=out:st={2}:d=0.3,format=yuv420p[v{0}];" +
-                "[{0}:a]atrim=start={3}:end={4},asetpts=PTS-{3}/TB,aresample=44100:async=1:first_pts=0,afade=t=in:st=0:d=0.3,afade=t=out:st={2}:d=0.3[s{0}]") -f $i, (Get-CaptionChain $i $caps), $fadeOut, (Format-Sec $pre), (Format-Sec ($pre + $dur))
+                "[bg{0}][g{0}]overlay=0:555[c{0}];{1}{5}fade=t=out:st={2}:d=0.3,format=yuv420p[v{0}];" +
+                "[{0}:a]atrim=start={3}:end={4},asetpts=PTS-{3}/TB,aresample=44100:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,{6}afade=t=out:st={2}:d=0.3[s{0}]") -f $i, (Get-CaptionChain $i $caps), $fadeOut, (Format-Sec $pre), (Format-Sec ($pre + $dur)), $fadeIn, $afadeIn
         }
         for ($i = 0; $i -lt $n; $i++) {
             $inputs += @('-loop', '1', '-framerate', '30', '-t', (Format-Sec ($cuts[$i].end - $cuts[$i].start)), '-i', "`"$(Join-Path $hl.work "legenda-$i.png")`"")
         }
         foreach ($m in $more) { $inputs += @('-loop', '1', '-framerate', '30', '-t', (Format-Sec $m.dur), '-i', "`"$($m.path)`"") }
-        $filter += ((0..($n - 1) | ForEach-Object { "[v$_][s$_]" }) -join '') + "concat=n=${n}:v=1:a=1[v][a]"
+        $parts = @(0..($n - 1) | ForEach-Object { "[v$_][s$_]" })
+        if ($intro) {
+            # The cover (silent) is the last input; it and the first cut become the first part.
+            $k = 2 * $n + $more.Count
+            $inputs += @('-loop', '1', '-framerate', '30', '-t', (Format-Sec $HighlightIntro), '-i', "`"$intro`"")
+            $filter += ("[{0}:v]fps=30,scale=1080:1920,setsar=1,format=yuv420p[vi];" +
+                "anullsrc=r=44100:cl=stereo,atrim=0:{1},aformat=sample_fmts=fltp:channel_layouts=stereo[si];" +
+                "[vi][v0]xfade=transition=fade:duration={2}:offset={3}[vx];[si][s0]acrossfade=d={2}[sx]") -f $k,
+                (Format-Sec $HighlightIntro), (Format-Sec $xf), (Format-Sec ($HighlightIntro - $xf))
+            $parts[0] = '[vx][sx]'
+            $total += $HighlightIntro - $xf
+        }
+        $filter += ($parts -join '') + "concat=n=${n}:v=1:a=1[v][a]"
         $filterPath = Join-Path $hl.work 'filtro.txt'
         [IO.File]::WriteAllText($filterPath, ($filter -join ";`n"), [Text.UTF8Encoding]::new($false))
         $video = Join-Path $hl.work "melhores-momentos-$id.mp4"
