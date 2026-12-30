@@ -51,7 +51,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.22'
+$AgentVersion = 'agent-2026.12.29'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -108,6 +108,7 @@ $HighlightBefore = [double](Get-Cfg 'highlight_before' 20)
 $HighlightAfter = [double](Get-Cfg 'highlight_after' 2)
 $HighlightMax = [double](Get-Cfg 'highlight_max' 60)
 $HighlightPkMax = [double](Get-Cfg 'highlight_pk_max' 300)   # the penalty shootout's cut: its last N s at most
+$HighlightSeek = 5.0   # s read before each cut: at least one keyframe (every 2 s) before its start
 $HighlightTries = 3   # a failed cut / upload is tried again (10 min later) this many times in all
 if (-not $ClientSecretPath) {
     # The newest one, if a new OAuth client was created later.
@@ -804,7 +805,10 @@ function Build-Highlights([string]$key) {
         try { $sides = @((Invoke-Site 'GET' "/api/broadcaster/destaques/$id/gols").sides) }
         catch { Write-Log "Trabalho ${id}: sem os autores dos gols: $($_.Exception.Message)" }
 
-        # One ffmpeg: every cut (input seek: exact, the TS has its headers at each keyframe) and its caption.
+        # One ffmpeg: every cut and its caption. The input seek starts $HighlightSeek s early and the filters
+        # trim both streams at the same instant of the same clock: the TS has a keyframe every 2 s, so a seek
+        # right to the start gave the picture from the next keyframe on and the sound from the start, and
+        # setting each one's first timestamp to 0 left the sound up to 2 s late (Walter, 2026-12-29).
         # The shootout's cut: one caption per score of it, each over its stretch (overlay's enable);
         # those extra captions are inputs after the cuts' own ones.
         $inputs = @(); $filter = @(); $n = $cuts.Count; $total = 0.0; $more = @()
@@ -831,13 +835,14 @@ function Build-Highlights([string]$key) {
             }
             New-HighlightCaption -Path $cap -Meta $meta -Score $last.score -Side $last.side -Scorer $scorer -Assist $assist
             }
-            $inputs += @('-ss', (Format-Sec $c.start), '-t', (Format-Sec $dur), '-i', "`"$($hl.record)-$($c.run).ts`"")
+            $pre = [Math]::Min($HighlightSeek, $c.start)
+            $inputs += @('-ss', (Format-Sec ($c.start - $pre)), '-t', (Format-Sec ($pre + $dur)), '-i', "`"$($hl.record)-$($c.run).ts`"")
             $fadeOut = Format-Sec ([Math]::Max(0, $dur - 0.3))
-            $filter += ("[{0}:v]setpts=PTS-STARTPTS,fps=30,split[a{0}][b{0}];" +
+            $filter += ("[{0}:v]trim=start={3}:end={4},setpts=PTS-{3}/TB,fps=30:start_time=0,split[a{0}][b{0}];" +
                 "[a{0}]scale=1080:810:flags=bicubic,setsar=1[g{0}];" +
                 "[b{0}]scale=360:270,boxblur=8:2,scale=2560:1920,crop=1080:1920,eq=brightness=-0.22:saturation=0.75,setsar=1[bg{0}];" +
                 "[bg{0}][g{0}]overlay=0:555[c{0}];{1}fade=t=in:st=0:d=0.3,fade=t=out:st={2}:d=0.3,format=yuv420p[v{0}];" +
-                "[{0}:a]asetpts=PTS-STARTPTS,aresample=44100,afade=t=in:st=0:d=0.3,afade=t=out:st={2}:d=0.3[s{0}]") -f $i, (Get-CaptionChain $i $caps), $fadeOut
+                "[{0}:a]atrim=start={3}:end={4},asetpts=PTS-{3}/TB,aresample=44100:async=1:first_pts=0,afade=t=in:st=0:d=0.3,afade=t=out:st={2}:d=0.3[s{0}]") -f $i, (Get-CaptionChain $i $caps), $fadeOut, (Format-Sec $pre), (Format-Sec ($pre + $dur))
         }
         for ($i = 0; $i -lt $n; $i++) {
             $inputs += @('-loop', '1', '-framerate', '30', '-t', (Format-Sec ($cuts[$i].end - $cuts[$i].start)), '-i', "`"$(Join-Path $hl.work "legenda-$i.png")`"")
