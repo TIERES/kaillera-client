@@ -38,7 +38,7 @@ Antes: só o merge do que vai sair no `master` do kaillera-client e do fork. A J
     `version.all` do `master` e cria a tag nele.
   - Tag que já existe: a Jenkins usa.
   - Tudo pela API do GitHub, com a credencial `github-tieres`, que precisa de "Contents: write" nos dois repos.
-- **Card**: não precisa mexer. A versão, os links do archive.org e o plugin dos cards da página inicial
+- **Card**: não precisa mexer. A versão, os links dos zips e o plugin dos cards da página inicial
   seguem o pacote que o atualizador serve (`public.published_package` no wg-camp). As novidades vão no
   parâmetro `NOVIDADES`.
 
@@ -54,8 +54,9 @@ versão anterior. Enquanto nenhuma tiver sido gravada, vale a descrição padrã
 | DLL do GitHub Release | baixa x64/x86 e confere `N02 <tag>` |
 | retroarch.exe | compila a tag em `C:\w\_fork` (incremental) e confere a versão |
 | Pacotes | base = pacote que o site serve hoje (archive.org, cache em `C:\Jenkins\cache`), troca exe + DLL, roda o `empacotar.ps1` do fork, confere o light, compara os gráficos, Defender |
-| archive.org | envia light + completo (+ gráficos que mudaram) e espera o md5 |
-| Atualizador (simulação) → Atualizador | mesmo cálculo do `deploy/publish_release.sh`; envia só o que o site não tem |
+| Atualizador (simulação) | confere tudo o que o Atualizador vai publicar, sem enviar |
+| Zips no servidor | manda light + completo (+ gráficos que mudaram) ao kaillera, que os serve e leva ao archive.org depois (veja "Zips do release") |
+| Atualizador | mesmo cálculo do `deploy/publish_release.sh`; envia só o que o site não tem |
 | Novidades no site | só com `NOVIDADES` no modo completo: grava a descrição do card da versão nova (o Conferir já mostra os parágrafos) |
 | wg-camp (simulação) → wg-camp | deploy do `main` (o card novo) |
 
@@ -66,7 +67,7 @@ O post no Telegram continua com o Walter.
 ## Servidor (kaillera)
 
 A Jenkins entra como `deploy`, um usuário sem shell. A chave dele só roda `/usr/local/bin/wecamp-deploy-gate`
-(`ajuda` lista os comandos), e o sudo só permite quatro programas root:
+(`ajuda` lista os comandos), e o sudo só permite cinco programas root:
 
 - `wecamp-publicar`: atualizador. Usa cópias root dos `publish_update.sh`/`publish_pacote.sh` e confere
   a versão dentro das DLLs.
@@ -76,8 +77,26 @@ A Jenkins entra como `deploy`, um usuário sem shell. A chave dele só roda `/us
   Se falhar, desfaz. Recusa se alguém alterou o servidor fora do git, se o `requirements.txt` mudou
   ou se houver erro de sintaxe; espera se houver envio ao archive.org em andamento.
 - `wecamp-broadcaster-pacote`: publica o pacote do broadcaster (veja abaixo).
+- `wecamp-release-zips`: recebe os zips do release (veja abaixo).
 - `wecamp-novidades <versao>`: grava as novidades (stdin) em `site_settings.novidades_pacote`.
   Só aceita a versão do pacote que o atualizador serve. Com o texto vazio, apaga as novidades.
+
+### Zips do release
+
+O `release` também não espera o archive.org:
+
+1. A Jenkins manda os zips e um `zips.json` ao staging e chama `zips <pacote>`. O servidor confere e guarda em
+   `/var/www/arena17/release/<pacote>/`.
+2. O atualizador passa a servir a versão. O card da página inicial aponta para
+   `https://we2002.wgs.dev.br/updates/release/<pacote>/<zip>` enquanto o pacote estiver em `instance/release-envio.json`.
+3. O `wecamp-release-envio.timer` (a cada 2 min) envia ao archive.org, só pacotes que o atualizador já serviu: um
+   release que para no meio não deixa nada lá, e o build seguinte troca os zips dele no servidor.
+4. Com o md5 de tudo confirmado, os links voltam para o archive.org e a cópia do servidor é excluída. Quem ainda
+   abrir o link antigo é redirecionado.
+
+Os downloads passam pelo `wecamp-release-servidor` (`127.0.0.1:8011`, atrás do Caddy), que limita a soma deles a
+3 MB/s para não atrapalhar as partidas (`LIMITE`, no arquivo). O envio ao archive.org fica em até 2 MB/s.
+Andamento: `journalctl -u wecamp-release-envio`. Teste: `servidor/testes/testar-release-zips.py`.
 
 ### Pacote do broadcaster
 

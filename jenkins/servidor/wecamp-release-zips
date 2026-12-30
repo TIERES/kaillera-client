@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Zips de um release do RetroArch TIERES (completo, light e graficos que mudaram): a Jenkins manda
+para ca e termina; este servidor os serve e cuida do archive.org (Walter, 2026-12-30: o
+archive.org chega a levar horas para confirmar).
+
+  wecamp-release-zips receber <pacote>
+      (sudo, pelo wecamp-deploy-gate: "zips <pacote>") Confere o que a Jenkins deixou no staging -
+      zips.json {"pacote", "arquivos": [{"nome", "md5", "bytes"}]} e os zips - e poe em
+      PASTA/<pacote>/. O job "release" chama antes de publicar no atualizador: quando o x64.txt
+      troca, o card da pagina inicial ja acha os zips aqui (app/public.py, que le o ESTADO).
+  wecamp-release-zips enviar
+      (wecamp-release-envio.timer, como arena17, a cada 2 min; e o wecamp-publicar) Uma passada:
+      so mexe em pacote que o atualizador ja serviu - release interrompido nao deixa nada no
+      archive.org. Envia o que falta, confere e, com o md5 de tudo confirmado la, tira o pacote do
+      ESTADO (o card passa para o archive.org) e exclui os zips daqui.
+
+Quem serve os zips e o wecamp-release-servidor (velocidade limitada). O que nao muda em relacao ao
+pacote do broadcaster (trava, JSON, envio, dono arena17) vem do wecamp-broadcaster-pacote.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from datetime import datetime, timezone
+
+BASE = "/usr/local/sbin/wecamp-broadcaster-pacote"
+PASTA = "/var/www/arena17/release"
+ESTADO = "/opt/arena17-downloads/instance/release-envio.json"
+MANIFESTO = "/var/www/arena17/pacote/x64.txt"
+PACOTE = re.compile(r"RetroArch-1\.16\.0\.FFW\.TIERES\.[0-9]+\.[0-9]+")
+GRAFICOS = ("RetroArch-TIERES-Graficos-PC-Antigo.zip", "RetroArch-TIERES-Graficos-PC-Moderno.zip")
+ENVIO_BYTES_S = 2_000_000   # o envio ao archive.org divide a internet com as partidas
+
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_loader("comum", importlib.machinery.SourceFileLoader("comum", BASE))
+comum = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(comum)
+log, recusar = comum.log, comum.recusar
+
+
+def publicado():
+    """O pacote que o atualizador serve agora (linha "pacote" do x64.txt)."""
+    try:
+        with open(MANIFESTO, encoding="utf-8") as f:
+            for linha in f:
+                campos = linha.rstrip("\r\n").split("\t")
+                if len(campos) >= 2 and campos[0] == "pacote":
+                    return campos[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def estado():
+    return comum.ler_json(ESTADO) or {}
+
+
+def conferir(pasta, pacote, lista):
+    """Os zips batem com o zips.json e sao mesmo deste pacote?"""
+    for a in lista:
+        caminho = os.path.join(pasta, a["nome"])
+        if os.path.getsize(caminho) != a["bytes"] or comum.md5_de(caminho) != a["md5"]:
+            recusar(f"{a['nome']} nao tem o md5/tamanho do zips.json")
+    try:
+        crcs = []
+        for nome, dentro in ((f"{pacote}.zip", f"{pacote}/"), (f"{pacote}.light.zip", "")):
+            with zipfile.ZipFile(os.path.join(pasta, nome)) as z:
+                itens = {i.filename: i.CRC for i in z.infolist()}
+            crc = [itens.get(dentro + n) for n in ("retroarch.exe", "kailleraclient.dll")]
+            if None in crc:
+                recusar(f"{nome} esta sem retroarch.exe ou kailleraclient.dll")
+            crcs.append(crc)
+    except zipfile.BadZipFile as e:
+        recusar(f"zip invalido: {e}")
+    if crcs[0] != crcs[1]:
+        recusar("o completo e o light tem exe ou DLL diferentes")
+
+
+def receber(pacote):
+    """root: so copia o staging (que e do deploy) para uma pasta nossa. O resto e do arena17."""
+    if not PACOTE.fullmatch(pacote):
+        recusar("pacote invalido (ex.: RetroArch-1.16.0.FFW.TIERES.0.22)")
+    staging = comum.STAGING
+    info = os.path.join(staging, "zips.json")
+    if os.path.islink(info) or not os.path.isfile(info) or os.path.getsize(info) > 65536:
+        recusar("falta o zips.json no staging")
+    try:
+        d = comum.ler_json(info)
+        lista = [{"nome": str(a["nome"]), "md5": str(a["md5"]).lower(), "bytes": int(a["bytes"])} for a in d["arquivos"]]
+        if d["pacote"] != pacote:
+            raise ValueError(f"e do pacote {d['pacote']}")
+    except (ValueError, KeyError, TypeError) as e:
+        recusar(f"zips.json invalido: {e}")
+    nomes = [a["nome"] for a in lista]
+    obrigatorios = {f"{pacote}.zip", f"{pacote}.light.zip"}
+    if len(set(nomes)) != len(nomes) or not obrigatorios <= set(nomes) or set(nomes) - obrigatorios - set(GRAFICOS):
+        recusar(f"zips.json com arquivos errados: {', '.join(nomes)[:300]}")
+    for n in nomes:
+        origem = os.path.join(staging, n)
+        if os.path.islink(origem) or not os.path.isfile(origem):
+            recusar(f"falta {n} no staging")
+    # Na mesma particao da PASTA (a troca e um rename), numa pasta em que so o root cria.
+    acima = os.path.dirname(os.path.dirname(PASTA))
+    if shutil.disk_usage(acima).free < sum(os.path.getsize(os.path.join(staging, n)) for n in nomes) + (1 << 30):
+        recusar("pouco espaco no servidor; nada mudou", 5)
+    dono = pwd.getpwnam(comum.DONO)
+    tmp = tempfile.mkdtemp(prefix=".release-", dir=acima)
+    try:
+        for n in nomes:
+            fd = os.open(os.path.join(staging, n), os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as de, open(os.path.join(tmp, n), "wb") as para:
+                shutil.copyfileobj(de, para, 1 << 20)
+                os.fchmod(para.fileno(), 0o644)
+                os.fchown(para.fileno(), dono.pw_uid, dono.pw_gid)
+        os.chown(tmp, dono.pw_uid, dono.pw_gid)
+        codigo = comum.como_dono(lambda: instalar(tmp, pacote, lista))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if codigo:
+        sys.exit(codigo)
+    for n in nomes + ["zips.json"]:
+        comum.excluir(os.path.join(staging, n))
+
+
+def instalar(tmp, pacote, lista):
+    """arena17: confere a copia e poe em PASTA/<pacote>/."""
+    conferir(tmp, pacote, lista)
+    with comum.trava():
+        e = estado()
+        if e.get(pacote, {}).get("arquivos") == lista:
+            log(f"release {pacote}: os zips ja estavam aqui; nada mudou")
+            return 0
+        if publicado() == pacote:
+            recusar(f"o atualizador ja serve o {pacote}; use outra versao")
+        # Um release que parou antes do atualizador: ninguem baixou, da lugar a este.
+        for p in [p for p in e if not e[p].get("publicado")]:
+            del e[p]
+            comum.gravar_json(ESTADO, e)
+            shutil.rmtree(os.path.join(PASTA, p), ignore_errors=True)
+        destino = os.path.join(PASTA, pacote)
+        shutil.rmtree(destino, ignore_errors=True)
+        os.mkdir(destino, 0o755)
+        for a in lista:
+            os.replace(os.path.join(tmp, a["nome"]), os.path.join(destino, a["nome"]))
+        e[pacote] = {"desde": comum.now(), "publicado": False, "arquivos": lista, "enviados": {}, "erro": ""}
+        comum.gravar_json(ESTADO, e)
+    log(f"release {pacote}: {len(lista)} zip(s) neste servidor; vao ao archive.org depois que o atualizador servir a versao")
+    return 0
+
+
+def devagar():
+    """progress do upload_file: dorme o bastante para a media ficar em ENVIO_BYTES_S."""
+    inicio = time.monotonic()
+
+    def progresso(enviados, total):
+        falta = enviados / ENVIO_BYTES_S - (time.monotonic() - inicio)
+        if falta > 0:
+            time.sleep(falta)
+    return progresso
+
+
+def enviar():
+    with comum.trava():
+        e = estado()
+        atual = publicado()
+        if atual in e and not e[atual].get("publicado"):
+            e[atual]["publicado"] = True
+            comum.gravar_json(ESTADO, e)
+    pendentes = [p for p in e if e[p].get("publicado")]
+    if not pendentes:
+        return
+    ia = comum.carregar_archive()
+    for pacote in pendentes:
+        try:
+            completar(ia, pacote, e[pacote], pacote == atual)
+        except (ia.ArchiveOrgError, OSError) as erro:
+            log(f"release {pacote}: {erro} (tenta de novo em 2 min)")
+            anotar(pacote, erro=str(erro)[:500])
+
+
+def anotar(pacote, enviado=None, **mudancas):
+    with comum.trava():
+        e = estado()
+        if pacote in e:
+            e[pacote].update(mudancas)
+            if enviado:
+                e[pacote]["enviados"][enviado] = comum.now()
+            comum.gravar_json(ESTADO, e)
+
+
+def completar(ia, pacote, dados, e_o_atual):
+    lista = ia.list_item_files(comum.ITEM)
+    certo = True
+    for a in dados["arquivos"]:
+        nome = a["nome"]
+        # Os graficos tem nome fixo: os de uma versao ja substituida nao podem voltar por cima.
+        if nome in GRAFICOS and not e_o_atual:
+            continue
+        if (lista.get(nome) or {}).get("md5") == a["md5"]:
+            certo = comum.responde(ia.download_url(comum.ITEM, nome)) and certo
+            continue
+        certo = False
+        quando = dados["enviados"].get(nome)
+        if quando and datetime.now(timezone.utc) - datetime.fromisoformat(quando) < comum.REENVIAR:
+            continue
+        log(f"release {pacote}: enviando {nome} ao archive.org")
+        ia.upload_file(comum.ITEM, os.path.join(PASTA, pacote, nome), os.environ.get("ARENA17_IA_ACCESS_KEY"),
+                       os.environ.get("ARENA17_IA_SECRET_KEY"), remote_name=nome, content_type="application/zip",
+                       progress=devagar(), derive=False)
+        anotar(pacote, enviado=nome, erro="")
+    if not certo:
+        return
+    with comum.trava():
+        e = estado()
+        e.pop(pacote, None)
+        comum.gravar_json(ESTADO, e)
+        shutil.rmtree(os.path.join(PASTA, pacote), ignore_errors=True)
+    log(f"release {pacote}: confirmado no archive.org; a copia deste servidor foi excluida")
+
+
+def main():
+    a = sys.argv[1:]
+    if len(a) == 2 and a[0] == "receber":
+        receber(a[1])
+    elif a == ["enviar"]:
+        enviar()
+    else:
+        recusar("uso: wecamp-release-zips receber <pacote> | enviar")
+
+
+if __name__ == "__main__":
+    main()

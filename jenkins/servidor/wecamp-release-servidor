@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Serve os zips de um release (PASTA/<pacote>/<zip>, ver wecamp-release-zips) enquanto o archive.org
+nao confirma. O Caddy repassa https://we2002.wgs.dev.br/updates/release/* para ca (127.0.0.1:8011).
+
+E um programa a parte porque o Caddy instalado nao limita velocidade: o completo tem ~150 MB e, no
+dia do release, muita gente baixa junto, na mesma internet das partidas. LIMITE vale para a soma de
+todos. Um zip que ja saiu daqui (confirmado no archive.org) responde com o link de la.
+"""
+import os
+import re
+import threading
+import time
+from email.utils import formatdate
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PASTA = "/var/www/arena17/release"
+PORTA = 8011
+LIMITE = 3_000_000   # bytes/s, somando todos os downloads
+MAXIMO = 40          # downloads ao mesmo tempo
+BLOCO = 32768
+ARCHIVE = "https://archive.org/download/one-two-iso/"
+CAMINHO = re.compile(r"/(RetroArch-1\.16\.0\.FFW\.TIERES\.[0-9]+\.[0-9]+)/"
+                     r"(\1(?:\.light)?\.zip|RetroArch-TIERES-Graficos-PC-(?:Antigo|Moderno)\.zip)")
+FAIXA = re.compile(r"bytes=([0-9]*)-([0-9]*)")
+
+_trava = threading.Lock()
+_livre = 0.0
+_vagas = threading.BoundedSemaphore(MAXIMO)
+
+
+def esperar_vez(n):
+    """Reserva n bytes no LIMITE e dorme ate a vez deles."""
+    global _livre
+    with _trava:
+        agora = time.monotonic()
+        vez = max(agora, _livre)
+        _livre = vez + n / LIMITE
+    if vez > agora:
+        time.sleep(vez - agora)
+
+
+class Pedido(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "wecamp-release"
+    sys_version = ""
+    timeout = 120   # quem para de ler solta a vaga
+
+    def log_message(self, *args):
+        pass
+
+    def responder(self, codigo, **cabecalhos):
+        self.send_response(codigo)
+        self.close_connection = True
+        for nome, valor in {"Content_Length": "0", "Connection": "close", **cabecalhos}.items():
+            self.send_header(nome.replace("_", "-"), valor)
+        self.end_headers()
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        m = CAMINHO.fullmatch(self.path.split("?", 1)[0])
+        if not m:
+            return self.responder(404)
+        try:
+            f = open(os.path.join(PASTA, m[1], m[2]), "rb")
+        except OSError:
+            return self.responder(302, Location=ARCHIVE + m[2], Cache_Control="no-store")
+        with f:
+            if not _vagas.acquire(blocking=False):
+                return self.responder(503, Retry_After="60")
+            try:
+                self.enviar(f, m[2])
+            except (ConnectionError, TimeoutError):
+                self.close_connection = True   # quem baixava desistiu
+            finally:
+                _vagas.release()
+
+    def enviar(self, f, nome):
+        st = os.fstat(f.fileno())
+        total, etag = st.st_size, f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        inicio, fim, codigo = 0, total - 1, 200
+        faixa = FAIXA.fullmatch(self.headers.get("Range", ""))
+        if faixa and (faixa[1] or faixa[2]) and self.headers.get("If-Range", etag) == etag:
+            if faixa[1]:
+                inicio, fim = int(faixa[1]), min(int(faixa[2]) if faixa[2] else fim, fim)
+            else:
+                inicio = max(0, total - int(faixa[2]))
+            if inicio > fim:
+                return self.responder(416, Content_Range=f"bytes */{total}")
+            codigo = 206
+        falta = fim - inicio + 1
+        extra = {"Content_Range": f"bytes {inicio}-{fim}/{total}"} if codigo == 206 else {}
+        self.responder(codigo, Content_Length=str(falta), Content_Type="application/zip", Accept_Ranges="bytes",
+                       ETag=etag, Last_Modified=formatdate(st.st_mtime, usegmt=True),
+                       Content_Disposition=f'attachment; filename="{nome}"', **extra)
+        if self.command == "HEAD":
+            return
+        f.seek(inicio)
+        while falta > 0:
+            dados = f.read(min(BLOCO, falta))
+            if not dados:
+                break
+            esperar_vez(len(dados))
+            self.wfile.write(dados)
+            falta -= len(dados)
+
+
+class Servidor(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+
+if __name__ == "__main__":
+    Servidor(("127.0.0.1", PORTA), Pedido).serve_forever()

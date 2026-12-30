@@ -27,4 +27,7 @@ if [ "$MODO" = com-pacote ]; then
     bash "$LIB/publish_pacote.sh" "$TMP/x64.txt" "$TMP/pacote-novos"
 fi
 bash "$LIB/publish_update.sh" "$VERSAO" "$X64" "$X86"
+if [ "$MODO" = com-pacote ]; then   # os zips deste release podem ir ao archive.org (wecamp-release-zips)
+    systemctl start --no-block wecamp-release-envio.service || true
+fi
 logger -t wecamp-deploy -- "publicado $VERSAO ($MODO)"

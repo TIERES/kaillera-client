@@ -30,15 +30,14 @@ if ($Modo -eq 'completo') {
     $nome = Get-NomePacote ($ForkRef.Substring(1))
     $lista = Get-ArchiveArquivos
     $publicado = ([regex]::Match(((& curl.exe -s -f "$Script:Site/updates/pacote/x64.txt") -join "`n"), '(?m)^pacote\t(.+)$')).Groups[1].Value.Trim()
+    # logo depois de um release o archive.org ainda nao tem os zips: quem diz se a versao saiu e o atualizador
+    if ($publicado -eq $nome -and -not $Ensaio) { throw "o atualizador ja serve ${nome}: essa versao ja saiu" }
     if ($lista["$nome.zip"] -or $lista["$nome.light.zip"]) {
         if ($Ensaio) {
             Write-Warning "o archive.org ja tem $nome (ensaio: segue sem publicar nada)"
-        } elseif ($publicado -eq $nome) {
-            throw "o archive.org ja tem $nome e o atualizador ja serve essa versao: ela ja saiu"
         } else {
-            # release que parou depois do archive.org: os Pacotes reaproveitam os zips do build anterior
-            # e o envio confere o md5 (outro conteudo com o mesmo nome e recusado)
-            Write-Warning "o archive.org ja tem $nome, mas o atualizador ainda serve $($publicado): retomando um release que parou no meio"
+            # sobra de um release antigo que parou no meio (ate 2026-12-30 os zips iam antes do atualizador)
+            Write-Warning "o archive.org ja tem $nome, mas o atualizador ainda serve $($publicado): os zips de la vao ser substituidos pelos deste build"
         }
     } else {
         Write-Host "  pacote novo: $nome (ainda nao existe no archive.org)"

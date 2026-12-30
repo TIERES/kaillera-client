@@ -2,11 +2,12 @@
 # Cria (ou atualiza) o usuario "deploy" no servidor kaillera para a Jenkins WE Camp, sem shell
 # nem sudo geral:
 #   - a chave dele so roda /usr/local/bin/wecamp-deploy-gate (receber, listar, limpar, publicar,
-#     site, broadcaster, novidades - veja o arquivo);
-#   - o sudo dele so roda os 4 programas de /usr/local/sbin instalados aqui:
+#     zips, site, broadcaster, novidades - veja o arquivo);
+#   - o sudo dele so roda os 5 programas de /usr/local/sbin instalados aqui:
 #       wecamp-publicar           atualizador do DLL/pacote (copias root dos publish_*.sh)
 #       wecamp-deploy-site        deploy do wg-camp a partir de um commit do GitHub
 #       wecamp-broadcaster-pacote publica o pacote do broadcaster aqui e o leva ao archive.org
+#       wecamp-release-zips       zips do release: serve daqui e leva ao archive.org
 #       wecamp-novidades          novidades da versao no card do RetroArch no site
 #
 # Uso (como root, com os arquivos desta pasta ao lado):
@@ -23,7 +24,9 @@ AUTH=/home/deploy/.ssh/authorized_keys
 
 [ "$(id -u)" = 0 ] || { echo "rode como root" >&2; exit 1; }
 for f in wecamp-deploy-gate wecamp-publicar wecamp-deploy-site wecamp-broadcaster-pacote wecamp-novidades \
-         wecamp-broadcaster-envio.service wecamp-broadcaster-envio.timer; do
+         wecamp-broadcaster-envio.service wecamp-broadcaster-envio.timer \
+         wecamp-release-zips wecamp-release-servidor wecamp-release-servidor.service \
+         wecamp-release-envio.service wecamp-release-envio.timer; do
     [ -f "$AQUI/$f" ] || { echo "falta $AQUI/$f" >&2; exit 1; }
 done
 
@@ -70,12 +73,15 @@ instalar_bin wecamp-publicar           /usr/local/sbin/wecamp-publicar
 instalar_bin wecamp-deploy-site        /usr/local/sbin/wecamp-deploy-site
 instalar_bin wecamp-broadcaster-pacote /usr/local/sbin/wecamp-broadcaster-pacote
 instalar_bin wecamp-novidades          /usr/local/sbin/wecamp-novidades
+instalar_bin wecamp-release-zips       /usr/local/sbin/wecamp-release-zips
+instalar_bin wecamp-release-servidor   /usr/local/sbin/wecamp-release-servidor
 python3 -c "import ast,sys; [ast.parse(open(p).read(), p) for p in sys.argv[1:]]" \
-    /usr/local/sbin/wecamp-deploy-site /usr/local/sbin/wecamp-broadcaster-pacote /usr/local/sbin/wecamp-novidades
+    /usr/local/sbin/wecamp-deploy-site /usr/local/sbin/wecamp-broadcaster-pacote /usr/local/sbin/wecamp-novidades \
+    /usr/local/sbin/wecamp-release-zips /usr/local/sbin/wecamp-release-servidor
 bash -n /usr/local/bin/wecamp-deploy-gate
 bash -n /usr/local/sbin/wecamp-publicar
 
-# ---------- envio do pacote do broadcaster ao archive.org (timer, como arena17) ----------
+# ---------- envio do pacote do broadcaster e dos zips do release ao archive.org (timer, como arena17) ----------
 install -d -o arena17 -g arena17 -m 755 /var/www/arena17/broadcaster
 # O manifesto que os broadcasters leem: na primeira vez, o que esta no archive.org.
 MANIFESTO=/var/www/arena17/broadcaster/broadcaster-light.json
@@ -85,19 +91,23 @@ if [ ! -f "$MANIFESTO" ]; then
     python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8-sig"))["versao"]' "$MANIFESTO.parcial"
     mv "$MANIFESTO.parcial" "$MANIFESTO"
 fi
-for f in wecamp-broadcaster-envio.service wecamp-broadcaster-envio.timer; do
+install -d -o arena17 -g arena17 -m 755 /var/www/arena17/release
+for f in wecamp-broadcaster-envio.service wecamp-broadcaster-envio.timer wecamp-release-servidor.service \
+         wecamp-release-envio.service wecamp-release-envio.timer; do
     install -o root -g root -m 644 "$LIB/servidor/$f" "/etc/systemd/system/$f"
 done
-restorecon /etc/systemd/system/wecamp-broadcaster-envio.* 2>/dev/null || true
+restorecon /etc/systemd/system/wecamp-* 2>/dev/null || true
 systemctl daemon-reload
-systemctl enable --now wecamp-broadcaster-envio.timer
+systemctl enable --now wecamp-broadcaster-envio.timer wecamp-release-envio.timer
+systemctl enable wecamp-release-servidor.service
+systemctl restart wecamp-release-servidor.service
 
 # ---------- sudoers (conferido pelo visudo antes de entrar) ----------
 cat > "$SUDOERS.novo" <<'SUDO_EOF'
-# Usuario da Jenkins WE Camp: so pode rodar estes 4 programas.
+# Usuario da Jenkins WE Camp: so pode rodar estes 5 programas.
 # Gerado por /usr/local/lib/wecamp-deploy/servidor/criar-usuario-deploy.sh
 Defaults:deploy !requiretty
-deploy ALL=(root) NOPASSWD: /usr/local/sbin/wecamp-publicar, /usr/local/sbin/wecamp-deploy-site, /usr/local/sbin/wecamp-broadcaster-pacote, /usr/local/sbin/wecamp-novidades
+deploy ALL=(root) NOPASSWD: /usr/local/sbin/wecamp-publicar, /usr/local/sbin/wecamp-deploy-site, /usr/local/sbin/wecamp-broadcaster-pacote, /usr/local/sbin/wecamp-novidades, /usr/local/sbin/wecamp-release-zips
 SUDO_EOF
 chmod 440 "$SUDOERS.novo"
 visudo -cf "$SUDOERS.novo" >/dev/null || { rm -f "$SUDOERS.novo"; echo "sudoers invalido; nada mudou no sudo" >&2; exit 1; }

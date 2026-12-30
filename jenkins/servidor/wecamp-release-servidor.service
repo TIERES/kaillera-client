@@ -1,0 +1,21 @@
+# Downloads dos zips do release enquanto o archive.org nao confirma (velocidade limitada).
+# Instalado por criar-usuario-deploy.sh. O Caddy repassa /updates/release/* para 127.0.0.1:8011.
+[Unit]
+Description=WE Camp: downloads dos zips do release
+After=network.target
+
+[Service]
+User=arena17
+Group=arena17
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/wecamp-release-servidor
+Restart=always
+RestartSec=5
+Nice=10
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

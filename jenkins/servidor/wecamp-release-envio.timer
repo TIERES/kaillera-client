@@ -1,0 +1,9 @@
+[Unit]
+Description=WE Camp: confere o envio dos zips do release a cada 2 min
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target

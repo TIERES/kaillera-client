@@ -1,7 +1,6 @@
 # Funcoes comuns dos jobs da Jenkins WE Camp. Use com: . "$PSScriptRoot\Comum.ps1"
 # Credenciais chegam por variavel de ambiente (withCredentials):
 #   GH_TOKEN               github-tieres (opcional: so aumenta o limite da API)
-#   IA_ACCESS, IA_SECRET   archive-org
 #   CHAVE, USUARIO         ssh-kaillera-deploy (arquivo da chave e usuario "deploy")
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -113,65 +112,6 @@ function Get-ArchiveArquivos {
     $d = @{}
     foreach ($f in $r.result) { $d[$f.name] = $f }
     $d
-}
-
-function Send-Archive([string]$arquivo, [string]$nome) {
-    if (-not $env:IA_ACCESS -or -not $env:IA_SECRET) { throw 'credencial archive-org ausente (IA_ACCESS/IA_SECRET)' }
-    $bytes = (Get-Item -LiteralPath $arquivo).Length
-    Write-Host ("  enviando {0} ({1:N1} MB) -> {2}/{3}" -f (Split-Path $arquivo -Leaf), ($bytes / 1MB), $Script:Item, $nome)
-    $t0 = Get-Date
-    $tipo = if ($nome -like '*.json') { 'application/json' } else { 'application/zip' }
-    # --retry-all-errors: o archive.org as vezes derruba a conexao no meio de um zip grande (curl 55,
-    # "Connection was reset"), e sem ele o curl nao repete esse erro.
-    $code = & curl.exe -s -S -o NUL -w '%{http_code}' --retry 5 --retry-delay 30 --retry-all-errors -T $arquivo `
-        -H "authorization: LOW $($env:IA_ACCESS):$($env:IA_SECRET)" `
-        -H "x-archive-size-hint: $bytes" -H "Content-Type: $tipo" `
-        -H 'x-archive-queue-derive: 0' `
-        "https://s3.us.archive.org/$Script:Item/$nome"
-    if ($LASTEXITCODE -ne 0 -or $code -ne '200') { throw "envio ao archive.org falhou: $nome (curl $LASTEXITCODE, HTTP $code)" }
-    Write-Host ("  HTTP 200 em {0:N0} s" -f ((Get-Date) - $t0).TotalSeconds)
-}
-
-# Copia, dentro do item, um arquivo que ja esta no archive.org para outro nome (o S3 do archive.org:
-# PUT com x-amz-copy-source, como o "ia copy"), sem enviar os bytes de novo pelo upload lento do
-# notebook. $true se o archive.org aceitou; quem chama confere o md5 do novo nome (Wait-Archive).
-function Copy-Archive([string]$origem, [string]$nome) {
-    if (-not $env:IA_ACCESS -or -not $env:IA_SECRET) { throw 'credencial archive-org ausente (IA_ACCESS/IA_SECRET)' }
-    Write-Host ("  copiando no archive.org {0}/{1} -> {2}" -f $Script:Item, $origem, $nome)
-    $resp = Join-Path $env:TEMP "ia-copia-$PID.out"
-    try {
-        $code = & curl.exe -s -S -o $resp -w '%{http_code}' --retry 3 --retry-delay 20 --retry-all-errors -X PUT `
-            -H "authorization: LOW $($env:IA_ACCESS):$($env:IA_SECRET)" `
-            -H "x-amz-copy-source: /$Script:Item/$origem" -H 'x-amz-metadata-directive: COPY' `
-            -H 'x-archive-queue-derive: 0' -H 'Content-Length: 0' `
-            "https://s3.us.archive.org/$Script:Item/$nome"
-        if ($LASTEXITCODE -eq 0 -and $code -eq '200') { Write-Host '  copia aceita'; return $true }
-        $texto = if (Test-Path $resp) { (Get-Content $resp -Raw) } else { '' }
-        if ($texto.Length -gt 300) { $texto = $texto.Substring(0, 300) }
-        Write-Warning "o archive.org recusou a copia (curl $LASTEXITCODE, HTTP $code): $texto"
-        return $false
-    } finally {
-        Remove-Item $resp -ErrorAction SilentlyContinue
-    }
-}
-
-# Espera o archive.org listar o arquivo com o md5 certo e o link de download responder.
-function Wait-Archive([string]$nome, [string]$md5, [int]$minutos = 120) {
-    $t0 = Get-Date
-    $url = "https://archive.org/download/$Script:Item/$nome"
-    while ($true) {
-        $ok = $false
-        try {
-            $f = (Get-ArchiveArquivos)[$nome]
-            if ($f -and $f.md5 -eq $md5) {
-                $code = & curl.exe -s -o NUL -r 0-0 -w '%{http_code}' -L $url
-                $ok = $code -in '200', '206'
-            }
-        } catch { }
-        if ($ok) { Write-Host ("  {0}: md5 {1} confere e o link responde ({2:N0} s)" -f $nome, $md5, ((Get-Date) - $t0).TotalSeconds); return }
-        if (((Get-Date) - $t0).TotalMinutes -ge $minutos) { throw "o archive.org nao confirmou $nome com md5 $md5 em $minutos min" }
-        Start-Sleep 30
-    }
 }
 
 # ---------- servidor kaillera (usuario restrito deploy) ----------

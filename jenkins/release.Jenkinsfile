@@ -2,7 +2,8 @@
 //   tags:     a Jenkins cria no GitHub as que faltam (DLL: tag no master + espera o CI publicar o
 //             Release; fork: commit do version.all + tag) - em branco, a seguinte se o master mudou
 //   completo: exe do fork (tag) + DLL do GitHub Release (tag) -> pacotes light/completo/graficos
-//             -> archive.org -> atualizador do site (o card da pagina inicial ja segue o pacote)
+//             -> zips no servidor do WE Camp -> atualizador do site (o card da pagina inicial ja segue o pacote)
+//             (o servidor leva os zips ao archive.org depois; o job nao espera)
 //             -> o completo fica guardado na Jenkins (C:\Jenkins\cache\pacote-base, so o ultimo) como base do proximo
 //             -> NOVIDADES no card (se preenchido; em branco ficam as anteriores) -> deploy do wg-camp (main)
 //   so-dll:   DLL do GitHub Release -> atualizador -> deploy do wg-camp
@@ -18,7 +19,7 @@ pipeline {
     }
     parameters {
         choice(name: 'MODO', choices: ['completo', 'so-dll'],
-               description: 'completo: exe + DLL + pacotes + archive.org + atualizador. so-dll: so o DLL no atualizador.')
+               description: 'completo: exe + DLL + pacotes + atualizador (o servidor leva os zips ao archive.org depois). so-dll: so o DLL no atualizador.')
         string(name: 'DLL_TAG', defaultValue: '', trim: true,
                description: 'Tag do kaillera-client. Em branco: a Jenkins usa a ultima se o master nao mudou, senao cria a seguinte (ex.: v.TIERES.0.42). Tag que ainda nao existe: a Jenkins cria no master e espera o CI publicar o Release.')
         string(name: 'FORK_REF', defaultValue: '', trim: true,
@@ -94,22 +95,10 @@ pipeline {
                 script {
                     def p = readJSON file: 'saida/pacote/pacote.json'
                     def g = p.graficos.findAll { it.enviar }.collect { it.nome }
-                    echo "Para o archive.org (one-two-iso): ${p.light.nome} (md5 ${p.light.md5}) e ${p.completo.nome} (md5 ${p.completo.md5})" +
+                    echo "Para o servidor (e dele para o archive.org): ${p.light.nome} (md5 ${p.light.md5}) e ${p.completo.nome} (md5 ${p.completo.md5})" +
                          (g ? " + graficos que mudaram: ${g.join(', ')}" : '') + '. Base: ' + p.base + '.'
                     env.LIGHT = p.light.arquivo
                     env.PACOTE = p.novo
-                }
-            }
-        }
-        stage('archive.org') {
-            when {
-                beforeAgent true
-                expression { params.MODO == 'completo' && !params.ENSAIO }
-            }
-            agent any
-            steps {
-                withCredentials([usernamePassword(credentialsId: 'archive-org', usernameVariable: 'IA_ACCESS', passwordVariable: 'IA_SECRET')]) {
-                    powershell '.\\jenkins\\lib\\publicar-archive.ps1 -Pacote saida\\pacote\\pacote.json'
                 }
             }
         }
@@ -120,6 +109,18 @@ pipeline {
                     $light = if ($env:MODO -eq 'completo') { $env:LIGHT } else { '' }
                     .\\jenkins\\lib\\publicar-atualizador.ps1 -Versao $env:TAG_DLL -Dlls saida\\dll -Light $light -Simular
                 '''
+            }
+        }
+        stage('Zips no servidor') {
+            when {
+                beforeAgent true
+                expression { params.MODO == 'completo' && !params.ENSAIO }
+            }
+            agent any
+            steps {
+                withCredentials([sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
+                    powershell '.\\jenkins\\lib\\publicar-zips.ps1 -Pacote saida\\pacote\\pacote.json'
+                }
             }
         }
         stage('Atualizador') {
