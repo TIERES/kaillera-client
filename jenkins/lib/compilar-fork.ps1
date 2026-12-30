@@ -13,12 +13,13 @@ param(
     [string]$Copiar,
     [switch]$Limpo,
     [string]$Marcador,
+    [switch]$SemEsperar,   # nao espera acabar a transmissao (job broadcaster)
     [string]$Repo = 'https://github.com/TIERES/retroarch-k3-ffw.git'
 )
 . "$PSScriptRoot\Comum.ps1"
 if ($Ref -notmatch '^[A-Za-z0-9._/-]+$') { throw "ref invalida: $Ref" }
 
-Wait-SemTransmissao
+if (-not $SemEsperar) { Wait-SemTransmissao }
 Write-Etapa "fork $Ref em $Pasta"
 New-Item -ItemType Directory -Force -Path $Pasta | Out-Null
 Push-Location $Pasta

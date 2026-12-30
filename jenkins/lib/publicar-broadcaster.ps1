@@ -27,7 +27,6 @@ $b.light.arquivo = Resolve-Pacote $b.light.arquivo
 $b.light.manifesto = Resolve-Pacote $b.light.manifesto
 
 Write-Etapa "Servidor: enviar o broadcaster $($b.versao)"
-Wait-SemTransmissao
 Send-Gate $b.arquivo $b.nome
 Send-Gate $b.light.arquivo $b.light.nome
 Send-Gate $b.light.manifesto 'broadcaster-light.json'

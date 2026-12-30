@@ -10,13 +10,14 @@ param(
     [Parameter(Mandatory)][string]$Ref,
     [Parameter(Mandatory)][string]$Copiar,
     [switch]$Broadcaster,
+    [switch]$SemEsperar,   # nao espera acabar a transmissao (job broadcaster)
     [string]$Repo = 'https://github.com/TIERES/kaillera-client.git'
 )
 . "$PSScriptRoot\Comum.ps1"
 if ($Ref -notmatch '^[A-Za-z0-9._/-]+$') { throw "ref invalida: $Ref" }
 $Copiar = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $Copiar))   # antes do Push-Location
 
-Wait-SemTransmissao
+if (-not $SemEsperar) { Wait-SemTransmissao }
 Write-Etapa "kailleraclient.dll $Ref em $Pasta"
 New-Item -ItemType Directory -Force -Path $Pasta | Out-Null
 Push-Location $Pasta

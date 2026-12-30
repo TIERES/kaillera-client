@@ -3,6 +3,8 @@
 // tools/broadcaster/atualizar-pacote.ps1 do branch e, em seguida (sem parar para perguntar), manda tudo para o
 // servidor do WE Camp e termina. De la os broadcasters se atualizam sozinhos (agente, a cada 30 min), e e o
 // servidor que leva a versao ao archive.org e exclui a copia dele depois da confirmacao.
+// Nao espera acabar as transmissoes (Walter, 2026-12-29): a Jenkins roda com prioridade abaixo do normal, e cada
+// broadcaster so troca os arquivos quando nao tem nada no ar.
 // SO_MONTAR: para no zip (nos artefatos do build) - nada vai ao servidor; para testar.
 pipeline {
     agent none
@@ -32,7 +34,7 @@ pipeline {
             agent any
             steps {
                 checkout scm
-                powershell '.\\jenkins\\lib\\compilar-dll.ps1 -Pasta C:\\w\\_kc-broadcaster -Ref $env:KC_REF -Broadcaster -Copiar saida\\dll'
+                powershell '.\\jenkins\\lib\\compilar-dll.ps1 -Pasta C:\\w\\_kc-broadcaster -Ref $env:KC_REF -Broadcaster -SemEsperar -Copiar saida\\dll'
             }
         }
         stage('retroarch.exe do broadcaster') {
@@ -42,7 +44,7 @@ pipeline {
             }
             agent any
             steps {
-                powershell '.\\jenkins\\lib\\compilar-fork.ps1 -Pasta C:\\w\\_fork-broadcaster -Ref $env:FORK_REF -Marcador WECAMP_STREAM_URL -Copiar saida\\exe'
+                powershell '.\\jenkins\\lib\\compilar-fork.ps1 -Pasta C:\\w\\_fork-broadcaster -Ref $env:FORK_REF -Marcador WECAMP_STREAM_URL -SemEsperar -Copiar saida\\exe'
             }
         }
         stage('Pacote') {
