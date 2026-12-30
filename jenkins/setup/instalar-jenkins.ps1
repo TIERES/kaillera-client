@@ -1,5 +1,5 @@
 # Instala a Jenkins WE Camp no notebook do broadcaster.
-# Java 21 (Temurin JRE) + Git for Windows + Jenkins LTS como servico (WinSW),
+# Java 25 (Temurin JRE) + Git for Windows + Jenkins LTS como servico (WinSW),
 # rodando como o usuario local "jenkins", prioridade BelowNormal, porta 8080 so na rede local.
 # Pode rodar de novo: o que ja estiver instalado e pulado.
 $ErrorActionPreference = 'Stop'
@@ -10,7 +10,7 @@ $dl     = "$root\download"
 $jhome  = "$root\home"
 $casc   = "$root\casc"
 $secret = "$root\secrets"
-$jreDir = 'C:\Program Files\Eclipse Adoptium\jre-21'
+$jreDir = 'C:\Program Files\Eclipse Adoptium\jre-25'
 $java   = "$jreDir\bin\java.exe"
 $git    = 'C:\Program Files\Git\cmd\git.exe'
 
@@ -49,16 +49,16 @@ function New-Senha([int]$n) {
 }
 
 # ---------- downloads (sha256 conferido) ----------
-Get-Arquivo 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.msi' "$dl\temurin-jre21.msi" 'edd761b200d7896fc40382bc14c3e077c3d4d3011682157d4db6f487e2bce081'
+Get-Arquivo 'https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jre_x64_windows_hotspot_25.0.5.1_2.msi' "$dl\temurin-jre25.msi" '914d00e351269a6f252cc12d938a7c1ce57352e856f7170f13a60145f5914fc6'
 Get-Arquivo 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe' "$dl\git-setup.exe" '4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f'
 Get-Arquivo 'https://github.com/winsw/winsw/releases/download/v2.14.2/WinSW-x64.exe' "$dl\WinSW-x64.exe" '77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448'
 Get-Arquivo 'https://get.jenkins.io/war-stable/2.580.3/jenkins.war' "$dl\jenkins-2.580.3.war" '39f69dbd41d78b050183684f81e2eb581bf032ed1c529e5d8fa8884b5fd062e2'
 Get-Arquivo 'https://github.com/jenkinsci/plugin-installation-manager-tool/releases/download/2.17.0/jenkins-plugin-manager-2.17.0.jar' "$dl\jenkins-plugin-manager.jar" '791f4b82363b6ee5686c180cb203237b4452d25154102caa3c960d662714f497'
 
-# ---------- Java 21 ----------
+# ---------- Java 25 ----------
 if (-not (Test-Path $java)) {
-    "instalando Temurin JRE 21..."
-    $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$dl\temurin-jre21.msi`" /qn /norestart ADDLOCAL=FeatureMain INSTALLDIR=`"$jreDir`""
+    "instalando Temurin JRE 25..."
+    $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$dl\temurin-jre25.msi`" /qn /norestart ADDLOCAL=FeatureMain INSTALLDIR=`"$jreDir`""
     if ($p.ExitCode -notin 0, 3010) { throw "msiexec Temurin saiu com $($p.ExitCode)" }
 }
 Invoke-Nativo { & $java -version } | Select-Object -First 1 | ForEach-Object { "java: $_" }

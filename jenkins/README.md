@@ -137,7 +137,7 @@ Instalação:
 
 ## Notebook
 
-- `setup/instalar-jenkins.ps1`: Java 21, Git e Jenkins (serviço WinSW, configuração em
+- `setup/instalar-jenkins.ps1`: Java 25, Git e Jenkins (serviço WinSW, configuração em
   `C:\Jenkins\casc\jenkins.yaml`, senha do `tieres` em `C:\Jenkins\secrets\adminPassword`).
 - `setup/instalar-ferramentas.ps1`: MSYS2 (cópia do `C:\msys64` do PC do Walter, mesmo gcc/SDL2 das
   versões publicadas) e Visual Studio 2022 Build Tools (v142 do CI + v143 + SDK 26100).
