@@ -40,7 +40,6 @@ if ($Arquivo) {
 if (-not $envios) { throw 'nada para enviar' }
 
 Write-Etapa 'archive.org'
-Wait-SemTransmissao   # o envio usa o mesmo upload de internet das lives
 $lista = Get-ArchiveArquivos
 # release retomado: a versao ja tem zips no archive.org, mas o atualizador ainda nao a serve
 $retomado = $false

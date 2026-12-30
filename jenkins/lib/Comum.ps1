@@ -26,14 +26,6 @@ function Invoke-Nativo([scriptblock]$Bloco) {
     try { & $Bloco 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $old }
 }
 
-function Wait-SemTransmissao {
-    $avisou = $false
-    while (Get-Process retroarch, ffmpeg -ErrorAction SilentlyContinue) {
-        if (-not $avisou) { Write-Host 'Transmissao em andamento no notebook; esperando acabar (checa a cada 1 min)...'; $avisou = $true }
-        Start-Sleep 60
-    }
-}
-
 function Get-Md5([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm MD5).Hash.ToLowerInvariant() }
 function Get-Sha256([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
 

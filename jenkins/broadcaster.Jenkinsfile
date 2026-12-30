@@ -34,7 +34,7 @@ pipeline {
             agent any
             steps {
                 checkout scm
-                powershell '.\\jenkins\\lib\\compilar-dll.ps1 -Pasta C:\\w\\_kc-broadcaster -Ref $env:KC_REF -Broadcaster -SemEsperar -Copiar saida\\dll'
+                powershell '.\\jenkins\\lib\\compilar-dll.ps1 -Pasta C:\\w\\_kc-broadcaster -Ref $env:KC_REF -Broadcaster -Copiar saida\\dll'
             }
         }
         stage('retroarch.exe do broadcaster') {
@@ -44,7 +44,7 @@ pipeline {
             }
             agent any
             steps {
-                powershell '.\\jenkins\\lib\\compilar-fork.ps1 -Pasta C:\\w\\_fork-broadcaster -Ref $env:FORK_REF -Marcador WECAMP_STREAM_URL -SemEsperar -Copiar saida\\exe'
+                powershell '.\\jenkins\\lib\\compilar-fork.ps1 -Pasta C:\\w\\_fork-broadcaster -Ref $env:FORK_REF -Marcador WECAMP_STREAM_URL -Copiar saida\\exe'
             }
         }
         stage('Pacote') {

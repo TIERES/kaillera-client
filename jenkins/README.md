@@ -7,9 +7,8 @@ Acesso: https://jenkins.wgs.dev.br (senha extra do Caddy e depois o login da Jen
 "Acesso pela internet"). Na rede de casa também funciona o túnel SSH até o notebook e
 `http://localhost:8080`.
 
-Toda etapa que compila espera acabar qualquer transmissão (`retroarch`/`ffmpeg` rodando no notebook),
-e o envio ao archive.org também (usa o mesmo upload da internet das lives). O job `broadcaster` é a exceção: não
-espera nada, para terminar logo; quem espera é cada broadcaster, que só se atualiza sem nada no ar.
+Nenhum job espera acabar as transmissões (Walter, 2026-12-30): a prioridade baixa deixa a CPU para as lives, e cada
+broadcaster só troca os arquivos dele quando não tem nada no ar.
 
 ## Jobs
 
