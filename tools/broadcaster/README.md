@@ -97,8 +97,10 @@ Quando o `agent.ps1` ou o `config.json` mudam, o agente sai sozinho assim que es
 de novo, já com a versão nova (em ~10 s).
 
 **Atualização automática do broadcaster** (2026-12-15): a cada `update_minutes` (padrão 30), sem nada no ar, o agente
-lê `https://archive.org/download/one-two-iso/broadcaster/broadcaster-light.json` (`update_url`). O job `broadcaster`
-da Jenkins publica esse manifesto junto com o `WE-Camp-Broadcaster-<versão>-light.zip`, que traz só os arquivos que
+lê `https://we2002.wgs.dev.br/updates/broadcaster/broadcaster-light.json` (`update_url`). O job `broadcaster`
+da Jenkins publica esse manifesto no servidor junto com o `WE-Camp-Broadcaster-<versão>-light.zip`. O servidor
+leva a versão ao archive.org e, depois da confirmação, exclui a cópia dele: o manifesto passa a apontar para o zip
+de lá (até 2026-12-29 o agente lia o manifesto do próprio archive.org). O light traz só os arquivos que
 uma versão nova troca:
 - `retroarch.exe`, `SDL2.dll`, `kailleraclient.dll` e `cores\pcsx_rearmed_libretro.dll`;
 - `start-broadcast.cmd`, `ffmpeg-jogo.cmd` e os scripts do agente;
@@ -296,9 +298,12 @@ A pasta inteira, sem jogos nem segredos, fica no archive.org:
 - a última versão: `https://archive.org/download/one-two-iso/broadcaster/broadcaster.zip`;
 - uma cópia por versão: `broadcaster/WE-Camp-Broadcaster-<versão>.zip`.
 
+Uma versão recém-publicada pela Jenkins fica no servidor até o archive.org confirmar: use o **Baixar a última
+versão** de `/admin/transmissoes`, que aponta sempre para o lugar certo.
+
 Instalar numa máquina nova: `INSTALAR.md` e `LEIA-ME-EXTRAS.md` dentro do zip.
 
-Para cada versão nova do broadcaster:
+O job `broadcaster` da Jenkins faz tudo. À mão, para cada versão nova do broadcaster:
 
 1. Compile o `retroarch.exe` (`retroarch-k3`, branch `feature/wecamp-broadcaster`) e a
    `kailleraclient.dll` (`build.bat` **neste** branch).

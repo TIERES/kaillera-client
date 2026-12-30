@@ -23,8 +23,8 @@
   Every hour it also checks the ISO registry (GET /api/broadcaster/isos):
   updated ISOs it holds are downloaded again, and missing ones too
   ("sync_all"), while the disk keeps "min_free_gb" free.
-  Every "update_minutes" (30) it checks archive.org for a new broadcaster version
-  (broadcaster/broadcaster-light.json, published by the Jenkins "broadcaster" job) and,
+  Every "update_minutes" (30) it checks the WE Camp server for a new broadcaster version
+  (/updates/broadcaster/broadcaster-light.json, published by the Jenkins "broadcaster" job) and,
   with nothing on the air, swaps the files that changed - see Step-Update.
 
   "Melhores momentos" (2026-12-21): RetroArch also keeps a local copy of what goes out and marks
@@ -51,7 +51,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.29'
+$AgentVersion = 'agent-2026.12.29-2'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -96,9 +96,11 @@ if (-not $FfmpegExe) {
 }
 $FfprobeExe = Join-Path (Split-Path $FfmpegExe -Parent) 'ffprobe.exe'
 $GameFfmpeg = Join-Path $Root 'ffmpeg-jogo.cmd'
-# Automatic update (Walter, 2026-12-15): the light package's manifest on archive.org.
+# Automatic update (Walter, 2026-12-15): the light package's manifest. Since 2026-12-29 on
+# the WE Camp server: archive.org takes hours to confirm a file, so the server sends it there later.
 $AutoUpdate = [bool](Get-Cfg 'auto_update' $true)
-$UpdateUrl = [string](Get-Cfg 'update_url' 'https://archive.org/download/one-two-iso/broadcaster/broadcaster-light.json')
+$UpdateUrl = [string](Get-Cfg 'update_url' "$Server/updates/broadcaster/broadcaster-light.json")
+$UpdateArchive = 'https://archive.org/download/one-two-iso/broadcaster/'
 $UpdateMinutes = [double](Get-Cfg 'update_minutes' 30)
 $JenkinsHome = [string](Get-Cfg 'jenkins_home' 'C:\Jenkins\home')
 # "Melhores momentos" (Walter, 2026-12-21): each goal from $HighlightBefore s before it to the
@@ -1367,10 +1369,10 @@ function Get-Status {
 }
 
 # --- automatic update ------------------------------------------------------------------
-# The Jenkins "broadcaster" job publishes on archive.org, besides the full zip, a light one
+# The Jenkins "broadcaster" job publishes on the WE Camp server, besides the full zip, a light one
 # (WE-Camp-Broadcaster-<version>-light.zip: the files a new version changes - exe, DLL, core, agent,
 # launch scripts, overlay pieces, BUILD.txt) and its manifest, broadcaster/broadcaster-light.json:
-#   { "versao": "...", "url": "<the manifest's folder>/...-light.zip", "md5": "...", "bytes": N,
+#   { "versao": "...", "url": "<the manifest's folder or archive.org's>/...-light.zip", "md5": "...", "bytes": N,
 #     "arquivos": { "retroarch.exe": "<md5>", "agent/agent.ps1": "<md5>", ... } }
 # Every $UpdateMinutes, with nothing on the air, the agent reads it. A version other than the one
 # installed (state\pacote.json): downloads the light zip in the background, checks the md5s and,
@@ -1412,9 +1414,11 @@ function Start-Update {
     if (-not $m -or -not $m.versao -or -not $m.url -or -not $m.md5 -or -not $m.arquivos) { throw 'manifesto incompleto' }
     $versao = [string]$m.versao
     if ($versao -eq $script:Package) { $script:UpdateNote = ''; return }
-    # The zip must sit next to the manifest (same folder on archive.org).
-    $base = $UpdateUrl.Substring(0, $UpdateUrl.LastIndexOf('/') + 1)
-    $rest = if (([string]$m.url).StartsWith($base)) { ([string]$m.url).Substring($base.Length) } else { '' }
+    # The zip sits next to the manifest or, once archive.org confirmed it, in our folder there.
+    $rest = ''
+    foreach ($base in $UpdateUrl.Substring(0, $UpdateUrl.LastIndexOf('/') + 1), $UpdateArchive) {
+        if (([string]$m.url).StartsWith($base)) { $rest = ([string]$m.url).Substring($base.Length); break }
+    }
     if ($rest -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$') { throw "endereco do pacote recusado: $($m.url)" }
     $files = [ordered]@{}
     foreach ($p in $m.arquivos.PSObject.Properties) {

@@ -52,6 +52,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $Item = 'one-two-iso'
 $LatestUrl = "https://archive.org/download/$Item/broadcaster/broadcaster.zip"
+# A ultima versao publicada pela Jenkins fica no servidor ate o archive.org confirmar (.pendente).
+$ServerManifest = 'https://we2002.wgs.dev.br/updates/broadcaster/broadcaster-light.json'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
 if (-not $RetroArch) { $RetroArch = Join-Path (Split-Path $repo -Parent) 'retroarch-k3\out\retroarch.exe' }
@@ -131,13 +133,20 @@ try {
 } catch {
     Write-Warning "Nao foi possivel listar o archive.org ($($_.Exception.Message)); a versao nao foi conferida la."
 }
+try {
+    $served = Invoke-RestMethod -Uri $ServerManifest -TimeoutSec 60
+    $remoteNames += "broadcaster/WE-Camp-Broadcaster-$($served.versao).zip"
+    if ($served.pendente) { $LatestUrl = [string]$served.completo.url }
+} catch {
+    Write-Warning "Nao foi possivel ler $ServerManifest ($($_.Exception.Message)); a versao nao foi conferida la."
+}
 function Test-VersionTaken([string]$v) {
     $name = "WE-Camp-Broadcaster-$v.zip"
     return ($remoteNames -contains "broadcaster/$name") -or (Test-Path -LiteralPath (Join-Path $Saida $name))
 }
 if ($Versao) {
     if ($Versao -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]{0,39}$') { throw "Versao invalida: $Versao (letras, numeros, . _ -)" }
-    if (Test-VersionTaken $Versao) { throw "A versao $Versao ja existe (no archive.org ou em $Saida)." }
+    if (Test-VersionTaken $Versao) { throw "A versao $Versao ja existe (no archive.org, no servidor ou em $Saida)." }
 } else {
     $day = Get-Date -Format 'yyyy.MM.dd'
     $Versao = $day
@@ -146,7 +155,7 @@ if ($Versao) {
 }
 $zipPath = Join-Path $Saida "WE-Camp-Broadcaster-$Versao.zip"
 
-# --- Base: a ultima versao do archive.org -------------------------------------------
+# --- Base: a ultima versao publicada -------------------------------------------
 $work = Join-Path ([IO.Path]::GetTempPath()) ('wecamp-broadcaster-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 try {
