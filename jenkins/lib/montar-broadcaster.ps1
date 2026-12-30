@@ -1,6 +1,6 @@
 <#
 Gera o zip de uma versao nova do WE Camp Broadcaster com o tools\broadcaster\atualizar-pacote.ps1
-do proprio branch feature/wecamp-broadcaster (baixa o broadcaster.zip atual do archive.org e troca
+do proprio branch feature/wecamp-broadcaster (pega o zip da ultima versao e troca
 retroarch.exe e kailleraclient.dll; com -Agente, tambem os scripts do agente) e passa o Defender.
 
   montar-broadcaster.ps1 -Kc C:\w\_kc-broadcaster -Exe C:\w\_fork-broadcaster\out\retroarch.exe `
@@ -9,7 +9,7 @@ O -Exe fica na pasta do fork (out\retroarch.exe): o BUILD.txt leva o commit do g
 Tambem gera o pacote light (WE-Camp-Broadcaster-<versao>-light.zip, so os arquivos que uma versao troca)
 e o manifesto broadcaster-light.json que o agente dos broadcasters le para se atualizar sozinho.
 A base e o ultimo zip publicado, guardado em C:\Jenkins\cache\broadcaster-base (guardar-broadcaster.ps1);
-so baixa do archive.org (que costuma cortar o download de 130 MB) se ele faltar ou nao for mais o atual.
+so baixa (do servidor, ou do archive.org depois de confirmado la) se ele faltar ou nao for mais o atual.
 Resultado em <Saida>\broadcaster.json.
 #>
 param(
@@ -36,12 +36,16 @@ $base = Get-ChildItem $Cache -Filter '*.zip' -ErrorAction SilentlyContinue | Sor
 if ($base) {
     # o md5 do broadcaster.zip que esta no ar (um pacote enviado pelo site nao passa por aqui)
     $noAr = ''
-    try {
+    $servidor = Get-ManifestoBroadcaster
+    if ($servidor -and $servidor.pendente) {
+        # a ultima versao ainda esta a caminho do archive.org: a de la e a anterior
+        $noAr = [string]$servidor.completo.md5
+    } else { try {
         $meta = Invoke-RestMethod 'https://archive.org/metadata/one-two-iso/files' -TimeoutSec 60 -UseBasicParsing
         $noAr = [string]($meta.result | Where-Object { $_.name -eq 'broadcaster/broadcaster.zip' } | Select-Object -First 1).md5
-    } catch { Write-Host "  aviso: nao consegui conferir a base no archive.org: $($_.Exception.Message)" }
+    } catch { Write-Host "  aviso: nao consegui conferir a base no archive.org: $($_.Exception.Message)" } }
     if ($noAr -and (Get-Md5 $base.FullName) -ne $noAr) {
-        Write-Host "  a base guardada ($($base.Name)) nao e mais a do archive.org: baixando"
+        Write-Host "  a base guardada ($($base.Name)) nao e mais a ultima publicada: baixando"
     } else {
         Write-Host "  base: $($base.FullName)"
         $a.Base = $base.FullName

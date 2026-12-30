@@ -6,7 +6,7 @@
 #   - o sudo dele so roda os 4 programas de /usr/local/sbin instalados aqui:
 #       wecamp-publicar           atualizador do DLL/pacote (copias root dos publish_*.sh)
 #       wecamp-deploy-site        deploy do wg-camp a partir de um commit do GitHub
-#       wecamp-broadcaster-pacote aponta o pacote do broadcaster no site
+#       wecamp-broadcaster-pacote publica o pacote do broadcaster aqui e o leva ao archive.org
 #       wecamp-novidades          novidades da versao no card do RetroArch no site
 #
 # Uso (como root, com os arquivos desta pasta ao lado):
@@ -22,7 +22,8 @@ SUDOERS=/etc/sudoers.d/wecamp-deploy
 AUTH=/home/deploy/.ssh/authorized_keys
 
 [ "$(id -u)" = 0 ] || { echo "rode como root" >&2; exit 1; }
-for f in wecamp-deploy-gate wecamp-publicar wecamp-deploy-site wecamp-broadcaster-pacote wecamp-novidades; do
+for f in wecamp-deploy-gate wecamp-publicar wecamp-deploy-site wecamp-broadcaster-pacote wecamp-novidades \
+         wecamp-broadcaster-envio.service wecamp-broadcaster-envio.timer; do
     [ -f "$AQUI/$f" ] || { echo "falta $AQUI/$f" >&2; exit 1; }
 done
 
@@ -73,6 +74,23 @@ python3 -c "import ast,sys; [ast.parse(open(p).read(), p) for p in sys.argv[1:]]
     /usr/local/sbin/wecamp-deploy-site /usr/local/sbin/wecamp-broadcaster-pacote /usr/local/sbin/wecamp-novidades
 bash -n /usr/local/bin/wecamp-deploy-gate
 bash -n /usr/local/sbin/wecamp-publicar
+
+# ---------- envio do pacote do broadcaster ao archive.org (timer, como arena17) ----------
+install -d -o arena17 -g arena17 -m 755 /var/www/arena17/broadcaster
+# O manifesto que os broadcasters leem: na primeira vez, o que esta no archive.org.
+MANIFESTO=/var/www/arena17/broadcaster/broadcaster-light.json
+if [ ! -f "$MANIFESTO" ]; then
+    sudo -u arena17 curl -fsSL --retry 3 -o "$MANIFESTO.parcial" \
+        https://archive.org/download/one-two-iso/broadcaster/broadcaster-light.json
+    python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8-sig"))["versao"]' "$MANIFESTO.parcial"
+    mv "$MANIFESTO.parcial" "$MANIFESTO"
+fi
+for f in wecamp-broadcaster-envio.service wecamp-broadcaster-envio.timer; do
+    install -o root -g root -m 644 "$LIB/servidor/$f" "/etc/systemd/system/$f"
+done
+restorecon /etc/systemd/system/wecamp-broadcaster-envio.* 2>/dev/null || true
+systemctl daemon-reload
+systemctl enable --now wecamp-broadcaster-envio.timer
 
 # ---------- sudoers (conferido pelo visudo antes de entrar) ----------
 cat > "$SUDOERS.novo" <<'SUDO_EOF'

@@ -1,9 +1,9 @@
 // Versao nova do WE Camp Broadcaster (job "broadcaster" da Jenkins WE Camp).
 // Compila a DLL e o retroarch.exe dos branches feature/wecamp-broadcaster, gera o zip com o
-// tools/broadcaster/atualizar-pacote.ps1 do branch e, em seguida (sem parar para perguntar), envia ao
-// archive.org (versao + broadcaster.zip) e aponta o "Baixar a ultima versao" de /admin/transmissoes para ela.
-// Por ultimo o pacote light + broadcaster-light.json: os broadcasters se atualizam sozinhos (agente, a cada 30 min).
-// SO_MONTAR: para no zip (nos artefatos do build) - nada vai ao archive.org nem ao site; para testar.
+// tools/broadcaster/atualizar-pacote.ps1 do branch e, em seguida (sem parar para perguntar), manda tudo para o
+// servidor do WE Camp e termina. De la os broadcasters se atualizam sozinhos (agente, a cada 30 min), e e o
+// servidor que leva a versao ao archive.org e exclui a copia dele depois da confirmacao.
+// SO_MONTAR: para no zip (nos artefatos do build) - nada vai ao servidor; para testar.
 pipeline {
     agent none
     options {
@@ -19,9 +19,9 @@ pipeline {
         string(name: 'KC_REF', defaultValue: 'feature/wecamp-broadcaster', trim: true, description: 'Branch do kaillera-client (DLL)')
         string(name: 'FORK_REF', defaultValue: 'feature/wecamp-broadcaster', trim: true, description: 'Branch do retroarch-k3-ffw (exe)')
         booleanParam(name: 'SO_MONTAR', defaultValue: false,
-                     description: 'So monta o zip (fica nos artefatos do build), sem publicar: nao vai ao archive.org nem muda o site. Para testar.')
+                     description: 'So monta o zip (fica nos artefatos do build), sem publicar: nao vai ao servidor. Para testar.')
         string(name: 'REPUBLICAR', defaultValue: '', trim: true,
-               description: 'Numero de um build anterior (ex.: 15): nao compila nem monta - publica de novo os zips dele (artefatos), pulando o que ja esta no archive.org. Para terminar uma publicacao que falhou no meio.')
+               description: 'Numero de um build anterior (ex.: 15): nao compila nem monta - publica de novo os zips dele (artefatos), no servidor. Para terminar uma publicacao que falhou no meio.')
     }
     stages {
         stage('DLL do broadcaster') {
@@ -67,7 +67,7 @@ pipeline {
                         echo "So montar: ${b.nome} (md5 ${b.md5}) fica nos artefatos deste build. Nada foi publicado."
                         currentBuild.description = "broadcaster ${b.versao} - so montado, nao publicado"
                     } else {
-                        echo "Publicando ${b.nome} (md5 ${b.md5}): vai para o archive.org como versao e como broadcaster/broadcaster.zip, e o site passa a oferecer essa versao em /admin/transmissoes."
+                        echo "Publicando ${b.nome} (md5 ${b.md5}): vai para o servidor do WE Camp, que atualiza os broadcasters e o site e cuida do envio ao archive.org."
                         currentBuild.description = "broadcaster ${b.versao}"
                     }
                 }
@@ -99,8 +99,7 @@ pipeline {
                         currentBuild.description = "broadcaster ${b.versao} - republicado do build #${params.REPUBLICAR}"
                     }
                 }
-                withCredentials([usernamePassword(credentialsId: 'archive-org', usernameVariable: 'IA_ACCESS', passwordVariable: 'IA_SECRET'),
-                                 sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
+                withCredentials([sshUserPrivateKey(credentialsId: 'ssh-kaillera-deploy', keyFileVariable: 'CHAVE', usernameVariable: 'USUARIO')]) {
                     powershell '.\\jenkins\\lib\\publicar-broadcaster.ps1 -Info saida\\broadcaster\\broadcaster.json'
                 }
                 // a base da proxima versao, sem baixar do archive.org

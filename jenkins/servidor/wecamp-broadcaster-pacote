@@ -1,31 +1,58 @@
 #!/usr/bin/env python3
-"""Aponta o "Baixar a ultima versao" do pacote do broadcaster (/admin/transmissoes) para uma
-versao que a Jenkins ja enviou ao archive.org.
+"""Pacote do broadcaster: publicado pela Jenkins neste servidor, que cuida do archive.org.
 
-Chamado pelo wecamp-deploy-gate via sudo (usuario deploy). Instalado por criar-usuario-deploy.sh.
+Desde 2026-12-29 (Walter): a Jenkins manda a versao para ca e termina; os broadcasters se
+atualizam daqui na hora; o envio ao archive.org fica com este servidor; quando o archive.org
+confirma a versao, a copia daqui e excluida.
 
+  wecamp-broadcaster-pacote publicar <versao>
+      (sudo, pelo wecamp-deploy-gate) Confere o que a Jenkins deixou no staging - o zip
+      completo, o light e o broadcaster-light.json -, poe em PASTA (servida pelo Caddy em
+      /updates/broadcaster/), aponta o manifesto e o "Baixar a ultima versao" do site para ca e
+      agenda o envio ao archive.org.
+  wecamp-broadcaster-pacote enviar
+      (wecamp-broadcaster-envio.timer, como arena17, a cada 2 min) Uma passada: envia o que
+      falta, confere o que ja foi e, com tudo confirmado, aponta para o archive.org e exclui os
+      zips daqui. Tudo que precisa lembrar esta em PENDENTE: queda, reinicio ou deploy no meio
+      nao perdem nada.
   wecamp-broadcaster-pacote <versao> <md5> <bytes>
+      O jeito antigo (a Jenkins enviava ao archive.org): so aponta o site para uma versao que ja
+      esta la. Fica para builds comecados antes da mudanca.
 
-Faz o mesmo final do envio pelo site (app/broadcaster_package.py): so grava o ajuste
-site_settings.broadcast_package depois de o archive.org listar as duas copias
-(broadcaster/WE-Camp-Broadcaster-<versao>.zip e broadcaster/broadcaster.zip) com esse md5 e
-tamanho. A escrita no banco roda como arena17 (o journal do SQLite nao pode ficar do root).
+O manifesto daqui nunca sai: depois da confirmacao so o "url" dele passa a ser o do archive.org.
+O banco e gravado como arena17 (o journal do SQLite nao pode ficar do root).
 """
+import contextlib
+import fcntl
+import hashlib
+import importlib.util
 import json
 import os
 import pwd
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 DB = "/opt/arena17-downloads/instance/arena17.db"
 ITEM = "one-two-iso"
 LATEST = "broadcaster/broadcaster.zip"
 STALE = timedelta(hours=3)
+SITE = "https://we2002.wgs.dev.br"
+STAGING = "/home/deploy/staging"
+PASTA = "/var/www/arena17/broadcaster"
+MANIFESTO = "broadcaster-light.json"
+PENDENTE = "/opt/arena17-downloads/instance/broadcaster-envio.json"
+TRAVA = "/opt/arena17-downloads/instance/broadcaster-envio.lock"
+ARCHIVE_ORG = "/opt/arena17-downloads/app/archive_org.py"
+REENVIAR = timedelta(hours=12)   # enviado e ainda nao listado depois disso: envia de novo
+DONO = "arena17"
 
 
 def log(msg):
@@ -37,11 +64,301 @@ def now():
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def main():
-    if len(sys.argv) != 4:
-        log("uso: wecamp-broadcaster-pacote <versao> <md5> <bytes>")
-        sys.exit(2)
-    versao, md5, tamanho = sys.argv[1], sys.argv[2].lower(), sys.argv[3]
+def como_dono(funcao):
+    """Roda como arena17 (num processo filho, se somos o root). Devolve o codigo: 0 = certo."""
+    if os.geteuid() != 0:
+        return funcao() or 0
+    u = pwd.getpwnam(DONO)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgroups([])
+            os.setgid(u.pw_gid)
+            os.setuid(u.pw_uid)
+            codigo = funcao() or 0
+        except SystemExit as e:
+            codigo = e.code or 0
+        except Exception as e:
+            print(f"erro: {e}", flush=True)
+            codigo = 1
+        sys.stdout.flush()
+        os._exit(codigo)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
+def gravar_site(versao, url, tamanho, md5):
+    """O "Baixar a ultima versao" de /admin/transmissoes (o mesmo final do app/broadcaster_package.py)."""
+    con = sqlite3.connect(DB, timeout=30)
+    try:
+        row = con.execute("SELECT value FROM site_settings WHERE key='broadcast_package_upload'").fetchone()
+        st = json.loads(row[0]) if row and row[0] else {}
+        if st.get("state") in ("sending", "verifying") and st.get("updated_at") and \
+                datetime.now(timezone.utc) - datetime.fromisoformat(st["updated_at"]) < STALE:
+            print(f"o site esta enviando outro pacote ({st.get('version')}); nada mudou", flush=True)
+            return 3
+        pacote = json.dumps({"version": versao, "url": url, "at": now(), "size": tamanho, "md5": md5})
+        envio = json.dumps({"state": "done", "progress": 100, "version": versao, "url": url, "updated_at": now()})
+        for chave, valor in (("broadcast_package", pacote), ("broadcast_package_upload", envio)):
+            con.execute("INSERT OR REPLACE INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                        (chave, valor, now()))
+        con.commit()
+    finally:
+        con.close()
+    return 0
+
+
+@contextlib.contextmanager
+def trava():
+    """Um de cada vez mexe no manifesto e no PENDENTE. Curta: nunca durante um envio."""
+    with open(TRAVA, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def ler_json(caminho):
+    try:
+        with open(caminho, encoding="utf-8-sig") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def gravar_json(caminho, dados):
+    """De uma vez so: quem estiver lendo ve o antigo ou o novo, nunca metade."""
+    parcial = caminho + ".parcial"
+    with open(parcial, "w", encoding="utf-8") as f:
+        json.dump(dados, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(parcial, 0o644)
+    os.replace(parcial, caminho)
+
+
+def md5_de(arquivo):
+    h = hashlib.md5()
+    with open(arquivo, "rb") as f:
+        for pedaco in iter(lambda: f.read(1 << 20), b""):
+            h.update(pedaco)
+    return h.hexdigest()
+
+
+def excluir(caminho):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(caminho)
+
+
+def recusar(msg, codigo=2):
+    log(msg)
+    sys.exit(codigo)
+
+
+def conferir(pasta, versao, completo, light):
+    """O que veio da Jenkins bate com o manifesto? Devolve o manifesto."""
+    m = ler_json(os.path.join(pasta, MANIFESTO))
+    if not isinstance(m, dict) or m.get("versao") != versao or not isinstance(m.get("arquivos"), dict) or not m["arquivos"]:
+        recusar(f"o {MANIFESTO} nao e o da versao {versao}")
+    caminho = os.path.join(pasta, light)
+    if md5_de(caminho) != str(m.get("md5", "")).lower() or os.path.getsize(caminho) != m.get("bytes"):
+        recusar(f"{light} nao tem o md5/tamanho do manifesto")
+    try:
+        with zipfile.ZipFile(caminho) as z:
+            nomes = {i.filename for i in z.infolist()}
+            if nomes != set(m["arquivos"]):
+                recusar(f"{light} nao tem exatamente os arquivos do manifesto")
+            for nome, md5 in m["arquivos"].items():
+                h = hashlib.md5()
+                with z.open(nome) as f:
+                    for pedaco in iter(lambda: f.read(1 << 20), b""):
+                        h.update(pedaco)
+                if h.hexdigest() != str(md5).lower():
+                    recusar(f"{nome} no {light} nao tem o md5 do manifesto")
+        with zipfile.ZipFile(os.path.join(pasta, completo)) as z:
+            finais = {n.rsplit("/", 1)[-1].lower() for n in z.namelist()}
+        for nome in ("retroarch.exe", "kailleraclient.dll", "agent.ps1"):
+            if nome not in finais:
+                recusar(f"{completo} esta sem {nome}")
+    except zipfile.BadZipFile as e:
+        recusar(f"zip invalido: {e}")
+    return m
+
+
+def publicar(versao):
+    """root: so copia o staging (que e do deploy) para uma pasta nossa. O resto e do arena17."""
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,39}", versao):
+        recusar("versao invalida")
+    completo, light = f"WE-Camp-Broadcaster-{versao}.zip", f"WE-Camp-Broadcaster-{versao}-light.zip"
+    nomes = (completo, light, MANIFESTO)
+    tamanho = 0
+    for n in nomes:
+        origem = os.path.join(STAGING, n)
+        if os.path.islink(origem) or not os.path.isfile(origem):
+            recusar(f"falta {n} no staging")
+        tamanho += os.path.getsize(origem)
+    # Na mesma particao da PASTA (a troca e um rename), numa pasta em que so o root cria.
+    acima = os.path.dirname(os.path.dirname(PASTA))
+    if shutil.disk_usage(acima).free < tamanho + (1 << 30):
+        recusar("pouco espaco no servidor; nada mudou", 5)
+    dono = pwd.getpwnam(DONO)
+    tmp = tempfile.mkdtemp(prefix=".broadcaster-", dir=acima)
+    try:
+        for n in nomes:
+            fd = os.open(os.path.join(STAGING, n), os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as de, open(os.path.join(tmp, n), "wb") as para:
+                shutil.copyfileobj(de, para, 1 << 20)
+                os.fchmod(para.fileno(), 0o644)
+                os.fchown(para.fileno(), dono.pw_uid, dono.pw_gid)
+        os.chown(tmp, dono.pw_uid, dono.pw_gid)
+        codigo = como_dono(lambda: instalar(tmp, versao, completo, light))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if codigo:
+        sys.exit(codigo)
+    for n in nomes:
+        excluir(os.path.join(STAGING, n))
+    subprocess.run(["systemctl", "start", "--no-block", "wecamp-broadcaster-envio.service"], check=False)
+
+
+def instalar(tmp, versao, completo, light):
+    """arena17: confere a copia, poe na PASTA e deixa o envio ao archive.org marcado."""
+    m = conferir(tmp, versao, completo, light)
+    md5, tam = md5_de(os.path.join(tmp, completo)), os.path.getsize(os.path.join(tmp, completo))
+    base = f"{SITE}/updates/broadcaster/"
+    with trava():
+        atual = ler_json(os.path.join(PASTA, MANIFESTO)) or {}
+        if atual.get("versao") == versao:
+            if (atual.get("completo") or {}).get("md5") == md5 and atual.get("md5") == m["md5"]:
+                log(f"broadcaster {versao}: ja estava publicada aqui; nada mudou")
+                return 0
+            recusar(f"a versao {versao} ja foi publicada com outro conteudo; use outra versao")
+        codigo = gravar_site(versao, base + completo, tam, md5)
+        if codigo:
+            return codigo
+        for n in (completo, light):
+            os.replace(os.path.join(tmp, n), os.path.join(PASTA, n))
+        m.update(url=base + light, pendente=True,
+                 completo={"nome": completo, "url": base + completo, "md5": md5, "bytes": tam})
+        # O pendente antes do manifesto: se algo parar no meio, o envio acontece do mesmo jeito.
+        gravar_json(PENDENTE, {"versao": versao, "desde": now(), "enviados": {}, "erro": "",
+                               "light": {"nome": light, "md5": m["md5"]},
+                               "completo": {"nome": completo, "md5": md5, "bytes": tam}, "manifesto": m})
+        gravar_json(os.path.join(PASTA, MANIFESTO), m)
+        # Uma versao anterior que ainda esperava o archive.org da lugar a esta.
+        for n in os.listdir(PASTA):
+            if n.endswith(".zip") and n not in (completo, light):
+                excluir(os.path.join(PASTA, n))
+                log(f"broadcaster: {n} saiu daqui (substituida pela {versao})")
+    log(f"broadcaster {versao}: publicada neste servidor; os broadcasters se atualizam daqui. "
+        "O envio ao archive.org fica com este servidor.")
+    return 0
+
+
+def carregar_archive():
+    """app/archive_org.py do site (so biblioteca padrao): as mesmas funcoes do envio das ISOs."""
+    spec = importlib.util.spec_from_file_location("archive_org", ARCHIVE_ORG)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def responde(url):
+    """O link de download ja entrega o arquivo? (O archive.org lista antes de entregar.)"""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=0-0"}), timeout=60) as r:
+            return r.status in (200, 206)
+    except OSError:
+        return False
+
+
+def enviar():
+    with trava():
+        p = ler_json(PENDENTE)
+    if not p:
+        return
+    versao = p["versao"]
+    ia = carregar_archive()
+
+    def anotar(**mudancas):
+        """Grava no PENDENTE, se ainda for desta versao. False: outra versao entrou no lugar."""
+        with trava():
+            q = ler_json(PENDENTE)
+            if not q or q.get("versao") != versao:
+                return False
+            q["enviados"].update(mudancas.pop("enviados", {}))
+            q.update(mudancas)
+            gravar_json(PENDENTE, q)
+            p.clear()
+            p.update(q)
+            return True
+
+    light, completo = p["light"], p["completo"]
+    url_light = ia.download_url(ITEM, f"broadcaster/{light['nome']}")
+    url_completo = ia.download_url(ITEM, f"broadcaster/{completo['nome']}")
+    # O manifesto que fica no archive.org (os agentes antigos leem de la) aponta para la.
+    m_archive = {k: v for k, v in p["manifesto"].items() if k != "pendente"}
+    m_archive.update(url=url_light, completo=dict(completo, url=url_completo))
+    dados = json.dumps(m_archive, ensure_ascii=False, indent=1).encode()
+    try:
+        lista = ia.list_item_files(ITEM)
+
+        def confirmado(remoto, md5):
+            return (lista.get(remoto) or {}).get("md5") == md5
+
+        def levar(remoto, caminho, md5, tipo="application/zip"):
+            """True: o archive.org ja lista com esse md5. Senao envia (uma vez) e espera."""
+            if confirmado(remoto, md5):
+                return True
+            quando = p["enviados"].get(remoto)
+            if quando and datetime.now(timezone.utc) - datetime.fromisoformat(quando) < REENVIAR:
+                return False
+            log(f"broadcaster {versao}: enviando {remoto} ao archive.org")
+            ia.upload_file(ITEM, caminho, os.environ.get("ARENA17_IA_ACCESS_KEY"), os.environ.get("ARENA17_IA_SECRET_KEY"),
+                           remote_name=remoto, content_type=tipo, derive=False)
+            if not anotar(enviados={remoto: now()}, erro=""):
+                raise Trocada()
+            return False
+
+        light_ok = levar(f"broadcaster/{light['nome']}", os.path.join(PASTA, light["nome"]), light["md5"])
+        certo = levar(f"broadcaster/{completo['nome']}", os.path.join(PASTA, completo["nome"]), completo["md5"])
+        certo = levar(LATEST, os.path.join(PASTA, completo["nome"]), completo["md5"]) and certo
+        if not light_ok or not responde(url_light):
+            return
+        # O manifesto so depois do light no ar: um agente que o leia acha o zip la.
+        with tempfile.NamedTemporaryFile(suffix=".json") as f:
+            f.write(dados)
+            f.flush()
+            certo = levar(f"broadcaster/{MANIFESTO}", f.name, hashlib.md5(dados).hexdigest(), "application/json") and certo
+        if not certo or not responde(url_completo):
+            return
+    except Trocada:
+        log(f"broadcaster {versao}: outra versao entrou no lugar; o envio para aqui")
+        return
+    except (ia.ArchiveOrgError, OSError) as e:
+        log(f"broadcaster {versao}: {e} (tenta de novo em 2 min)")
+        anotar(erro=str(e)[:500])
+        return
+
+    with trava():
+        q = ler_json(PENDENTE)
+        if not q or q.get("versao") != versao:
+            return
+        codigo = gravar_site(versao, url_completo, completo["bytes"], completo["md5"])
+        if codigo:
+            return   # o site esta enviando outro pacote: fica para a proxima passada
+        gravar_json(os.path.join(PASTA, MANIFESTO), m_archive)
+        for n in (light["nome"], completo["nome"]):
+            excluir(os.path.join(PASTA, n))
+        excluir(PENDENTE)
+    log(f"broadcaster {versao}: confirmada no archive.org; a copia deste servidor foi excluida")
+
+
+class Trocada(Exception):
+    """Uma versao mais nova foi publicada durante o envio."""
+
+
+def apontar(versao, md5, tamanho):
+    """O jeito antigo: a versao ja esta no archive.org."""
+    md5 = md5.lower()
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,39}", versao) or not re.fullmatch(r"[0-9a-f]{32}", md5) \
             or not re.fullmatch(r"[0-9]{1,12}", tamanho):
         log("argumentos invalidos")
@@ -59,38 +376,23 @@ def main():
             sys.exit(4)
 
     url = f"https://archive.org/download/{urllib.parse.quote(ITEM)}/{urllib.parse.quote(nome)}"
-    pacote = json.dumps({"version": versao, "url": url, "at": now(), "size": tamanho, "md5": md5})
-    envio = json.dumps({"state": "done", "progress": 100, "version": versao, "url": url, "updated_at": now()})
-
-    u = pwd.getpwnam("arena17")
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.setgid(u.pw_gid)
-            os.setuid(u.pw_uid)
-            con = sqlite3.connect(DB, timeout=30)
-            row = con.execute("SELECT value FROM site_settings WHERE key='broadcast_package_upload'").fetchone()
-            st = json.loads(row[0]) if row and row[0] else {}
-            if st.get("state") in ("sending", "verifying") and st.get("updated_at") and \
-                    datetime.now(timezone.utc) - datetime.fromisoformat(st["updated_at"]) < STALE:
-                print(f"o site esta enviando outro pacote ({st.get('version')}); nada mudou", flush=True)
-                os._exit(3)
-            con.execute("INSERT OR REPLACE INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)",
-                        ("broadcast_package", pacote, now()))
-            con.execute("INSERT OR REPLACE INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)",
-                        ("broadcast_package_upload", envio, now()))
-            con.commit()
-            con.close()
-            os._exit(0)
-        except Exception as e:
-            print(f"erro ao gravar no banco: {e}", flush=True)
-            os._exit(1)
-    _, status = os.waitpid(pid, 0)
-    codigo = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+    codigo = como_dono(lambda: gravar_site(versao, url, tamanho, md5))
     if codigo:
         log(f"broadcaster {versao}: nada mudou (codigo {codigo})")
         sys.exit(codigo)
     log(f"broadcaster: 'Baixar a ultima versao' agora aponta para {versao} ({url})")
+
+
+def main():
+    a = sys.argv[1:]
+    if len(a) == 2 and a[0] == "publicar":
+        publicar(a[1])
+    elif a == ["enviar"]:
+        enviar()
+    elif len(a) == 3:
+        apontar(*a)
+    else:
+        recusar("uso: wecamp-broadcaster-pacote publicar <versao> | enviar | <versao> <md5> <bytes>")
 
 
 if __name__ == "__main__":

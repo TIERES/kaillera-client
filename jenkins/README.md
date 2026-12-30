@@ -8,14 +8,14 @@ Acesso: https://jenkins.wgs.dev.br (senha extra do Caddy e depois o login da Jen
 `http://localhost:8080`.
 
 Toda etapa que compila espera acabar qualquer transmissão (`retroarch`/`ffmpeg` rodando no notebook),
-e o envio ao archive.org também (usa o mesmo upload da internet das lives).
+e o envio ao archive.org ou ao servidor também (usa o mesmo upload da internet das lives).
 
 ## Jobs
 
 | Job | O que faz | Publica? |
 |---|---|---|
 | `release` | Release completo ou só do DLL (veja abaixo) | sim (`ENSAIO` só confere) |
-| `broadcaster` | DLL + exe dos branches `feature/wecamp-broadcaster` → zip do broadcaster → archive.org → site → zip light + `broadcaster-light.json` (os broadcasters se atualizam sozinhos em até 30 min) | sim (`SO_MONTAR` só monta os zips, para testar) |
+| `broadcaster` | DLL + exe dos branches `feature/wecamp-broadcaster` → zips do broadcaster → servidor kaillera, e o job termina. Os broadcasters se atualizam de lá em até 30 min; o servidor leva a versão ao archive.org | sim (`SO_MONTAR` só monta os zips, para testar) |
 | `deploy-wecamp` | Deploy do wg-camp: simula e aplica | sim |
 | `exe-fork` | Build de teste do `retroarch.exe` (branch/tag) | não |
 | `dll-teste` | Build de teste do DLL x64 + x86 como o CI | não |
@@ -75,10 +75,27 @@ A Jenkins entra como `deploy`, um usuário sem shell. A chave dele só roda `/us
   `backup-<data>-jenkins-<commit>` (arquivos + banco), HUP e testa `/`, `/ao-vivo`, `/torneios/`.
   Se falhar, desfaz. Recusa se alguém alterou o servidor fora do git, se o `requirements.txt` mudou
   ou se houver erro de sintaxe; espera se houver envio ao archive.org em andamento.
-- `wecamp-broadcaster-pacote`: aponta o "Baixar a última versão" de `/admin/transmissoes`
-  depois de conferir o md5 no archive.org.
+- `wecamp-broadcaster-pacote`: publica o pacote do broadcaster (veja abaixo).
 - `wecamp-novidades <versao>`: grava as novidades (stdin) em `site_settings.novidades_pacote`.
   Só aceita a versão do pacote que o atualizador serve. Com o texto vazio, apaga as novidades.
+
+### Pacote do broadcaster
+
+O archive.org chega a levar horas para confirmar um arquivo, então a Jenkins não espera por ele:
+
+1. O job `broadcaster` manda o zip completo, o light e o `broadcaster-light.json` para o staging e chama
+   `publicar-broadcaster <versao>`.
+2. O servidor confere os três e os põe em `/var/www/arena17/broadcaster`, que o Caddy serve em
+   `https://we2002.wgs.dev.br/updates/broadcaster/`. O "Baixar a última versão" passa a apontar para lá. O job termina.
+3. Os broadcasters leem o manifesto de lá e se atualizam.
+4. O `wecamp-broadcaster-envio.timer` (a cada 2 min, usuário `arena17`) envia ao archive.org o light, o completo e o
+   `broadcaster.zip`; com o light confirmado, também o manifesto (os agentes anteriores a esta mudança leem de lá).
+   O estado fica em `instance/broadcaster-envio.json`: queda, reinício ou deploy no meio não perdem nada. O que não
+   for confirmado em 12 h é enviado de novo.
+5. Com o md5 de tudo confirmado, os links passam para o archive.org e os zips do servidor são excluídos. O manifesto fica.
+
+Uma versão nova publicada antes da confirmação da anterior toma o lugar dela (a anterior pode não chegar ao archive.org).
+Andamento: `/admin/transmissoes` ou `journalctl -u wecamp-broadcaster-envio`.
 
 Instalação/atualização (como root no kaillera, com os arquivos de `servidor/` numa pasta):
 `bash criar-usuario-deploy.sh ["<chave pública>"]`. Rode de novo quando mudar algum arquivo de

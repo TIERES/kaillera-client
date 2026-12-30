@@ -19,7 +19,8 @@ Comandos aceitos:
   publicar <versao> com-pacote|so-dll   publish_pacote.sh (com-pacote) + publish_update.sh
   site estado                           commit do wg-camp no servidor e envios em andamento
   site <sha40> simular|aplicar [forcar] deploy do wg-camp a partir do GitHub
-  broadcaster <versao> <md5> <bytes>    aponta o pacote do broadcaster para essa versao
+  publicar-broadcaster <versao>         publica o pacote do broadcaster que esta no staging (e cuida do archive.org)
+  broadcaster <versao> <md5> <bytes>    (antigo) aponta o pacote do broadcaster para essa versao
   novidades <versao>                    novidades da versao no card do site (texto no stdin; vazio apaga)
 AJUDA
         ;;
@@ -45,6 +46,10 @@ AJUDA
     site)
         if [ "${#a[@]}" -lt 2 ] || [ "${#a[@]}" -gt 4 ]; then echo "uso: site estado | site <sha40> simular|aplicar [forcar]" >&2; exit 2; fi
         exec sudo -n /usr/local/sbin/wecamp-deploy-site "${a[@]:1}"
+        ;;
+    publicar-broadcaster)
+        if [ "${#a[@]}" -ne 2 ]; then echo "uso: publicar-broadcaster <versao>" >&2; exit 2; fi
+        exec sudo -n /usr/local/sbin/wecamp-broadcaster-pacote publicar "${a[1]}"
         ;;
     broadcaster)
         if [ "${#a[@]}" -ne 4 ]; then echo "uso: broadcaster <versao> <md5> <bytes>" >&2; exit 2; fi

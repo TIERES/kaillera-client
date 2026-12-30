@@ -101,6 +101,13 @@ function Test-GitHub([string]$rota) {
     (& curl.exe -s -o NUL -w '%{http_code}' @h "https://api.github.com/$rota") -eq '200'
 }
 
+# O manifesto da versao que o servidor do WE Camp serve aos broadcasters; $null se nao houver.
+# Com .pendente, o zip completo dela (.completo) ainda esta la, a caminho do archive.org.
+function Get-ManifestoBroadcaster {
+    $u = "$Script:Site/updates/broadcaster/broadcaster-light.json"
+    try { Get-Json $u } catch { Write-Host "  aviso: nao consegui ler $u"; $null }
+}
+
 function Save-Url([string]$url, [string]$destino, [string[]]$Cabecalhos = @()) {
     $h = @(); foreach ($c in $Cabecalhos) { $h += '-H'; $h += $c }
     New-Item -ItemType Directory -Force -Path (Split-Path $destino) | Out-Null

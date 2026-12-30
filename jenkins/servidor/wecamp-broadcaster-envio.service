@@ -1,0 +1,21 @@
+# Envio do pacote do broadcaster ao archive.org (wecamp-broadcaster-pacote enviar): uma passada.
+# Instalado por criar-usuario-deploy.sh. Quem chama: o .timer e o "publicar".
+[Unit]
+Description=WE Camp: pacote do broadcaster para o archive.org
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=arena17
+Group=arena17
+EnvironmentFile=/etc/arena17-downloads.env
+ExecStart=/usr/local/sbin/wecamp-broadcaster-pacote enviar
+TimeoutStartSec=3h
+# O site e as partidas vem primeiro.
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/arena17-downloads/instance /var/www/arena17
