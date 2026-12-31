@@ -34,6 +34,10 @@
   video (1080x1920, for TikTok / Instagram) and sends it to the site, which keeps it for 48 h on
   the match's card. See Build-Highlights.
 
+  "ISOs de mercado" (2026-12-31): the ISOs an organizer sends to the site for a "Temporada" are kept on
+  this PC, in mercado\ (never opened by RetroArch). The site lists what to store or delete in the poll
+  answer; a separate process (agent.ps1 -Market) does it, in parts of a few MB. See Sync-Market.
+
   When the site says so (nothing to broadcast for a while - each broadcaster's setting in
   /admin/transmissoes), it shuts this PC down; the site wakes it by Wake on LAN for the next
   match. Never with something going on here - see Get-Busy.
@@ -44,14 +48,15 @@
                             to the channel's Google account: YouTube consent
     agent.ps1 -Check        config, YouTube token/stream and the site, then exit
     agent.ps1 -Highlights <job>-<start> the job's "melhores momentos" (the agent runs it when RetroArch quits)
+    agent.ps1 -Market       stores / deletes the ISOs in run\mercado.json (the agent runs it when the site asks)
 #>
-param([switch]$Authorize, [switch]$Check, [switch]$Once, [string]$Highlights = '')
+param([switch]$Authorize, [switch]$Check, [switch]$Once, [string]$Highlights = '', [switch]$Market)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AgentVersion = 'agent-2026.12.31'
+$AgentVersion = 'agent-2026.12.31-2'
 $AgentDir = $PSScriptRoot
 $Root = Split-Path $AgentDir -Parent
 $StateDir = Join-Path $AgentDir 'state'
@@ -113,6 +118,8 @@ $HighlightIntro = [double](Get-Cfg 'highlight_intro' 2.5)    # the cover (logo, 
 $HighlightPkMax = [double](Get-Cfg 'highlight_pk_max' 300)   # the penalty shootout's cut: its last N s at most
 $HighlightSeek = 5.0   # s read before each cut: at least one keyframe (every 2 s) before its start
 $HighlightTries = 3   # a failed cut / upload is tried again (10 min later) this many times in all
+# The ISOs of the site's "Temporadas", kept here for it (Sync-Market).
+$MarketDir = [string](Get-Cfg 'market_dir' (Join-Path $Root 'mercado'))
 if (-not $ClientSecretPath) {
     # The newest one, if a new OAuth client was created later.
     $found = Get-ChildItem (Join-Path $Root 'assets') -Filter 'client_secret_*.json' -ErrorAction SilentlyContinue |
@@ -1141,6 +1148,78 @@ function Sync-Registry {
     }
 }
 
+# --- "ISOs de mercado" (the site's Temporadas) ------------------------------------------
+$MarketJob = Join-Path $RunDir 'mercado.json'   # what the site asked for, read by the -Market process
+$MarketPid = Join-Path $RunDir 'mercado.pid'
+$script:NextMarket = [DateTime]::MinValue
+
+function Test-MarketRunning {
+    if (-not (Test-Path -LiteralPath $MarketPid)) { return $false }
+    $procId = [int]((Get-Content -LiteralPath $MarketPid -Raw -ErrorAction SilentlyContinue) -replace '\D', '')
+    return [bool]($procId -and (Get-Process -Id $procId -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'powershell' }))
+}
+
+function Start-Market($items) {
+    # The site repeats an item until it hears that it is done: at most one process, every 2 min.
+    if (-not @($items).Count -or (Get-Date) -lt $script:NextMarket -or (Test-MarketRunning)) { return }
+    $script:NextMarket = (Get-Date).AddMinutes(2)
+    Save-Json @{ items = @($items) } $MarketJob
+    $p = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile',
+        '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Market'
+    Set-Content -LiteralPath $MarketPid -Value $p.Id -Encoding ASCII
+    try { $p.PriorityClass = 'Idle' } catch { }
+}
+
+function Save-MarketIso($iso) {
+    $target = Join-Path $MarketDir $iso.file
+    $part = $target + '.part'
+    if (-not (Test-Path -LiteralPath $target)) {
+        $have = if (Test-Path -LiteralPath $part) { (Get-Item -LiteralPath $part).Length } else { 0 }
+        if ($have -gt $iso.size) { Remove-Item -LiteralPath $part -Force; $have = 0 }
+        if ((Get-FreeGB) - (([double]$iso.size - $have) / 1GB) -lt $MinFreeGB) { throw "sem espaco no broadcaster (minimo de $MinFreeGB GB livres)" }
+        Write-Log "ISO de mercado $($iso.file): baixando ($([Math]::Round([double]$iso.size / 1MB)) MB)."
+        $out = [IO.File]::Open($part, [IO.FileMode]::Append)
+        try {
+            while ($have -lt $iso.size) {
+                $req = [Net.HttpWebRequest]::Create("$Server/api/broadcaster/mercado/$($iso.key)?pos=$have")
+                $req.KeepAlive = $false; $req.Timeout = 60000; $req.ReadWriteTimeout = 60000
+                $req.UserAgent = "WECampBroadcaster/$AgentVersion"
+                $req.Headers['Authorization'] = 'Bearer ' + $Config.token
+                $resp = $req.GetResponse()
+                try { $resp.GetResponseStream().CopyTo($out) } finally { $resp.Close() }
+                $out.Flush()
+                if ($out.Length -le $have) { throw 'o site nao mandou a parte pedida' }
+                $have = $out.Length
+                Start-Sleep -Milliseconds 500   # the matches use the same server
+            }
+        } finally { $out.Close() }
+        Move-Item -LiteralPath $part -Destination $target -Force
+    }
+    $md5 = (Get-FileHash -LiteralPath $target -Algorithm MD5).Hash.ToLower()
+    if ($md5 -ne $iso.md5) { Remove-Item -LiteralPath $target -Force; throw 'o arquivo chegou com o MD5 errado' }
+    $null = Invoke-Site 'POST' "/api/broadcaster/mercado/$($iso.key)" @{ state = 'stored'; md5 = $md5 }
+    Write-Log "ISO de mercado guardada: $($iso.file)."
+}
+
+function Sync-Market {
+    if (-not (Test-Path -LiteralPath $MarketDir)) { New-Item -ItemType Directory -Force $MarketDir | Out-Null }
+    foreach ($iso in (Get-Content -LiteralPath $MarketJob -Raw | ConvertFrom-Json).items) {
+        # Only names the site makes: letters, digits, dot, underscore and hyphen, ending in the key.
+        if ($iso.key -notmatch '^m[0-9a-f]{12}$' -or $iso.file -notmatch "^[A-Za-z0-9._-]+-$($iso.key)\.bin$") { continue }
+        try {
+            if ($iso.action -eq 'store') { Save-MarketIso $iso }
+            elseif ($iso.action -eq 'drop') {
+                foreach ($f in Get-ChildItem -LiteralPath $MarketDir -File | Where-Object { $_.Name -match "-$($iso.key)\.bin(\.part)?$" }) { Remove-Item -LiteralPath $f.FullName -Force }
+                $null = Invoke-Site 'POST' "/api/broadcaster/mercado/$($iso.key)" @{ state = 'dropped' }
+                Write-Log "ISO de mercado excluida no site: $($iso.file) apagada."
+            }
+        } catch {
+            Write-Log "ISO de mercado $($iso.file): $($_.Exception.Message)"
+            try { $null = Invoke-Site 'POST' "/api/broadcaster/mercado/$($iso.key)" @{ state = 'error'; error = $_.Exception.Message } } catch { }
+        }
+    }
+}
+
 function Resolve-Game($job) {
     # The file RetroArch must open has the room's name (the Kaillera game name is
     # "PCSX ReARMed: <file>"). Same content under another name: a hard link.
@@ -1431,6 +1510,7 @@ function Get-Busy {
     if (@($script:Jobs.Values | Where-Object { $_.state -in @('preparing', 'running', 'closing') }).Count) { return 'transmissao' }
     if ($script:Download) { return 'baixando ISO' }
     if ($script:Update) { return 'atualizando' }
+    if (Test-MarketRunning) { return 'ISO de mercado' }
     if (Get-Process retroarch, ffmpeg -ErrorAction SilentlyContinue) { return 'RetroArch/ffmpeg' }
     # "Melhores momentos" being cut or sent (curl), or waiting for another try.
     foreach ($f in Get-ChildItem -LiteralPath $RunDir -Filter 'job-*-destaques.pid' -ErrorAction SilentlyContinue) {
@@ -1482,7 +1562,7 @@ function Get-Status {
     $dl = if ($script:Download) { $script:Download.file } else { '' }
     return @{ cpu = $cpu; youtube = $yt; isos = $script:Index.Count; downloading = $dl; disk_free_gb = (Get-FreeGB);
               waiting_isos = $script:Wanted.Count; pacote = $script:Package; atualizacao = $script:UpdateNote;
-              desliga = $true; ocupado = (Get-BusyCached) }
+              desliga = $true; mercado = $true; ocupado = (Get-BusyCached) }
 }
 
 # --- automatic update ------------------------------------------------------------------
@@ -1655,6 +1735,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 if ($Authorize) { Start-Authorization; exit 0 }
 if ($Highlights) { Build-Highlights $Highlights; exit 0 }
+if ($Market) { Sync-Market; exit 0 }
 
 Load-Index
 Update-Index
@@ -1718,6 +1799,7 @@ while ($true) {
             if ($a.action -eq 'start') { Start-Job2 $a } elseif ($a.action -eq 'stop') { Stop-Job2 $a }
         }
         foreach ($job in @($script:Jobs.Values)) { if ($job.state -eq 'preparing') { Step-Job $job } }
+        if ($r.market) { Start-Market $r.market }
         if ($r.power -eq 'shutdown' -and (Stop-Machine)) {
             # Stays here, quiet, until Windows ends it: leaving would let the scheduled task open another
             # agent, which could take a match right before the PC goes off. Still on after 5 min

@@ -136,6 +136,11 @@ Como funciona:
 - ISO atualizada no cadastro (mesma referência, outro MD5): baixa a nova.
 - Com `sync_all`, baixa também as que faltam, mantendo `min_free_gb` livres.
 
+**ISOs de mercado:** as ISOs que um organizador envia ao site para a Temporada dele ficam guardadas
+aqui, em `mercado\` (`market_dir` no `config.json`). O site diz no poll o que guardar ou apagar, e um
+processo separado (`agent.ps1 -Market`) baixa em partes, confere o MD5 e avisa o site, que então apaga a
+cópia dele. O RetroArch não usa essa pasta.
+
 **Arquivos do agente:**
 
 - `config.json`: copiado do `config.example.json`, com o token gerado em `/admin/transmissoes`.
